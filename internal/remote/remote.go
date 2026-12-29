@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 )
 
 const endpoint = "/v1/compile"
@@ -53,11 +54,17 @@ func (id Identity) config(server bool) (*tls.Config, error) {
 
 type Runner func(context.Context, job.Job) job.Result
 
-func handler(offer job.Capabilities, slots int, run Runner) http.Handler {
-	active := make(chan struct{}, slots)
+func handler(offer job.Capabilities, policy pool.Policy, run Runner) http.Handler {
+	active := make(chan struct{}, policy.Slots)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
+			return
+		}
+		// Check the local owner's current consent before advertising an offer
+		// or reading a request, even between ticks of the revocation watcher.
+		if policy.Validate() != nil || offer.CheckFor(policy.Mode, offer.Image, "") != nil {
+			http.Error(w, "worker unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if r.Method == "GET" && r.URL.Path == discovery && r.URL.RawQuery == "" {
@@ -89,7 +96,7 @@ func handler(offer job.Capabilities, slots int, run Runner) http.Handler {
 			http.Error(w, "invalid compile request", http.StatusBadRequest)
 			return
 		}
-		if req.Offer != offer.Digest() || offer.CheckFor(offer.Mode, req.Image, req.Job.Kind) != nil {
+		if req.Offer != offer.Digest() || offer.CheckFor(policy.Mode, req.Image, req.Job.Kind) != nil {
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
 			return
 		}
@@ -130,7 +137,10 @@ func (l limitedListener) Accept() (net.Conn, error) {
 	}
 }
 
-func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, slots int, run Runner) error {
+func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, policy pool.Policy, run Runner) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
 	// Local project and link operations are never available on the wire.
 	var ops []string
 	for _, kind := range offer.Operations {
@@ -140,7 +150,7 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 		}
 	}
 	offer.Operations = ops
-	if err := offer.CheckFor(offer.Mode, offer.Image, ""); err != nil {
+	if err := offer.CheckFor(policy.Mode, offer.Image, ""); err != nil {
 		return err
 	}
 	cfg, err := id.config(true)
@@ -152,7 +162,7 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 		return err
 	}
 	defer l.Close()
-	s := &http.Server{Handler: handler(offer, slots, run), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second,
+	s := &http.Server{Handler: handler(offer, policy, run), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 335 * time.Second, IdleTimeout: 15 * time.Second,
 		MaxHeaderBytes: 8192, TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -164,7 +174,7 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 		_ = s.Shutdown(grace)
 		close(closed)
 	}()
-	err = s.ServeTLS(limitedListener{l, make(chan struct{}, slots+8)}, "", "")
+	err = s.ServeTLS(limitedListener{l, make(chan struct{}, policy.Slots+8)}, "", "")
 	if errors.Is(err, http.ErrServerClosed) {
 		<-closed
 		return nil
@@ -200,9 +210,13 @@ func negotiateFor(ctx context.Context, client *http.Client, addr, image, kind, m
 }
 
 func Client(addr string, id Identity, image string) (Runner, error) {
-	return ClientFor(addr, id, image, "strict")
+	return ClientFor(addr, id, image, pool.Default)
 }
-func ClientFor(addr string, id Identity, image, mode string) (Runner, error) {
+
+func ClientFor(addr string, id Identity, image string, policy pool.Policy) (Runner, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("worker must be an https://host:port origin")
@@ -220,7 +234,7 @@ func ClientFor(addr string, id Identity, image, mode string) (Runner, error) {
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		digest, err := negotiateFor(ctx, client, addr, image, j.Kind, mode)
+		digest, err := negotiateFor(ctx, client, addr, image, j.Kind, policy.Mode)
 		if err != nil {
 			return job.Result{Error: err.Error()}
 		}
@@ -233,6 +247,9 @@ func ClientFor(addr string, id Identity, image, mode string) (Runner, error) {
 			return job.Result{Error: err.Error()}
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if err := policy.Validate(); err != nil {
+			return job.Result{Error: err.Error()}
+		}
 		res, err := client.Do(req)
 		if err != nil {
 			return job.Result{Error: err.Error()}

@@ -128,5 +128,5 @@ static void serve(xpc_connection_t peer) {
 }
 
 int main(void) {
-    xpc_main(^(xpc_connection_t peer) { serve(peer); });
+    xpc_main(serve);
 }

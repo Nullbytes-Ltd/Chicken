@@ -219,23 +219,19 @@ func receiveRelay(c *net.UnixConn) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, fd := range fds {
-		defer unix.Close(fd)
-	}
 	if len(fds) != 1 || flags&unix.MSG_CTRUNC != 0 {
+		for _, fd := range fds {
+			unix.Close(fd)
+		}
 		return nil, errors.New("invalid relay descriptors")
 	}
 	fd := fds[0]
 	unix.CloseOnExec(fd)
+	f := os.NewFile(uintptr(fd), "listener")
+	defer f.Close()
 	addr, err := unix.Getsockname(fd)
 	if _, ok := addr.(*unix.SockaddrUnix); err != nil || !ok {
 		return nil, errors.New("relay must be a Unix socket")
 	}
-	dup, err := unix.Dup(fd)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(dup), "listener")
-	defer f.Close()
 	return net.FileListener(f)
 }

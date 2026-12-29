@@ -11,12 +11,13 @@ import (
 	"testing"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 )
 
 func TestRemoteAdmission(t *testing.T) {
 	calls := 0
 	offer := job.Capabilities{Host: "linux", Backend: "test", Protocol: 1, Mode: "strict", Image: "abc", Memory: "cgroup-v2", CPUCap: true, Offline: true, Filesystem: true, KillTree: true, Deadline: true, ProcessCap: true, Operations: []string{job.C}}
-	h := handler(offer, 1, func(_ context.Context, j job.Job) job.Result {
+	h := handler(offer, pool.Default, func(_ context.Context, j job.Job) job.Result {
 		calls++
 		return job.Result{Credits: 4, Data: []byte("object")}
 	})

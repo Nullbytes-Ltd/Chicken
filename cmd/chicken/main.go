@@ -205,7 +205,7 @@ func run(ctx context.Context, args []string) error {
 	}}
 	if sub == "agent" {
 		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | %s %s | toolchain %.12s | %d slots\n", listen, platform, offer.Backend, offer.Mode, offer.Image, p.Policy.Slots)
-		return remote.Serve(ctx, listen, id, offer, p.Policy.Slots, local.Run)
+		return remote.Serve(ctx, listen, id, offer, p.Policy, local.Run)
 	}
 	var lanes []build.Worker
 	for _, s := range strings.Split(workers, ",") {
@@ -214,7 +214,7 @@ func run(ctx context.Context, args []string) error {
 			lanes = append(lanes, local)
 			continue
 		}
-		client, err := remote.ClientFor(s, id, offer.Image, p.Policy.Mode)
+		client, err := remote.ClientFor(s, id, offer.Image, p.Policy)
 		if err != nil {
 			return err
 		}

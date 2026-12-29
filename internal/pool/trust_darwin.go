@@ -33,7 +33,7 @@ func owned(dir string, directory bool) (*syscall.Stat_t, error) {
 	return st, nil
 }
 
-func approval(dir string) ([]byte, error) {
+func approval(dir string, policy Policy) ([]byte, error) {
 	st, err := owned(dir, true)
 	if err != nil {
 		return nil, err
@@ -41,11 +41,7 @@ func approval(dir string) ([]byte, error) {
 	if _, err = owned(filepath.Join(dir, "host.json"), false); err != nil {
 		return nil, err
 	}
-	p, err := readPolicy(dir)
-	if err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(p.Policy)
+	body, err := json.Marshal(policy)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +59,11 @@ func SetTrusted(dir string, enable bool) error {
 		}
 		return nil
 	}
-	data, err := approval(dir)
+	p, err := readPolicy(dir)
+	if err != nil {
+		return err
+	}
+	data, err := approval(dir, p.Policy)
 	if err != nil {
 		return err
 	}
@@ -110,18 +110,18 @@ func checkApproval(v Policy) error {
 	if err != nil || info.Sys().(*syscall.Stat_t).Ino != st.Ino || !info.Mode().IsRegular() {
 		return errConsent
 	}
-	want, err := approval(dir)
+	current, err := readPolicy(dir)
+	v.Mode = "strict"
+	v.approvalDir = ""
+	if err != nil || v != current.Policy {
+		return errConsent
+	}
+	want, err := approval(dir, current.Policy)
 	if err != nil {
 		return errConsent
 	}
 	got, err := io.ReadAll(io.LimitReader(f, 512))
 	if err != nil || !bytes.Equal(got, want) {
-		return errConsent
-	}
-	current, err := readPolicy(dir)
-	v.Mode = "strict"
-	v.approvalDir = ""
-	if err != nil || v != current.Policy {
 		return errConsent
 	}
 	return nil
