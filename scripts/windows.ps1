@@ -91,6 +91,9 @@ foreach($helper in 'worker','launcher') {
 foreach ($aliasName in 'chicken-rust-link','chicken-clang','chicken-clang++') {
   Copy-Item -LiteralPath "$sdk\bin\launcher.exe" -Destination "$sdk\bin\$aliasName.exe"
 }
+# Only project jobs select this directory in their private PATH and ComSpec.
+go build -trimpath -buildvcs=false -o "$sdk\shell\cmd.exe" ./cmd/shell
+if ($LASTEXITCODE) {throw 'Build failed for project shell'}
 Copy-Item -LiteralPath sandbox\provider.cmake -Destination $sdk
 icacls.exe $sdk /grant '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
 if($LASTEXITCODE){throw 'Cannot grant read-only LPAC access'}

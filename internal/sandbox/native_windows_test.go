@@ -183,6 +183,11 @@ func TestWindowsProjects(t *testing.T) {
 			files := []job.File{
 				{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.24)
 project(demo LANGUAGES C CXX)
+execute_process(COMMAND "$ENV{ComSpec}" /D /C "echo ignored >NUL"
+                OUTPUT_VARIABLE captured RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT captured STREQUAL "")
+  message(FATAL_ERROR "null redirection failed, result ${status}")
+endif()
 add_library(answer STATIC answer.c)
 add_executable(demo main.cpp)
 target_link_libraries(demo PRIVATE answer)
@@ -320,6 +325,14 @@ fn main() {
     }
     assert!(File::open(r"\\.\pipe\LOCAL\missing-NUL").is_err());
     assert!(File::create_new("NUL").is_err());
+    let shell=std::env::var("COMSPEC").unwrap();
+    assert!(shell.to_ascii_lowercase().ends_with(r"\shell\cmd.exe"), "{shell}");
+    for program in [&shell[..],"cmd"] {
+        let out=std::process::Command::new(program).args(["/d","/c","echo discarded >NUL 2>&1"]).output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),"{program} {out:?}");
+    }
+    let exit=std::process::Command::new(&shell).args(["/d","/c","exit /b 17 2>nul"]).status().unwrap();
+    assert_eq!(exit.code(),Some(17));
     println!("cargo:rustc-env=NULL_TEST=ok");
 }`)},
 	}}

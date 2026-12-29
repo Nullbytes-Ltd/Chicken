@@ -167,7 +167,9 @@ func tool(name string, args ...string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		cmd := exec.Command(windowsTool(name), args...)
 		cmd.Stdin = os.Stdin
-		cmd.Env = windowsEnv()
+		// Only the project's tools see the private command processor.
+		shell := filepath.Join(os.Getenv("CHICKEN_SDK"), "shell")
+		cmd.Env = append(windowsEnv(), "ComSpec="+filepath.Join(shell, "cmd.exe"), "PATH="+shell+";"+os.Getenv("PATH"))
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		return cmd
 	}
