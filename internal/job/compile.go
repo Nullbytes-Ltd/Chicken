@@ -17,7 +17,7 @@ const (
 )
 
 var (
-	clangOption = regexp.MustCompile(`^-(O[0-3szg]|Ofast|g([0-3]|line-tables-only)?|f(no-)?(PIC|pic|PIE|pie|exceptions|rtti|omit-frame-pointer|function-sections|data-sections|strict-aliasing|fast-math|common|stack-protector(-strong|-all)?|unwind-tables|asynchronous-unwind-tables|visibility-inlines-hidden|signed-char|unsigned-char)|fvisibility=(hidden|default|protected)|pthread|W(no-)?[a-zA-Z0-9_-]+|Werror=[a-zA-Z0-9_-]+|pedantic(-errors)?|w|std=(c|gnu)(\+\+)?(89|90|99|11|14|17|18|20|23|2a|2b|2c|2x|26|98))$`)
+	clangOption = regexp.MustCompile(`^-(O[0-3szg]|Ofast|g([0-3]|line-tables-only|dwarf-[2345])?|mno-omit-leaf-frame-pointer|f(no-)?(PIC|pic|PIE|pie|exceptions|rtti|omit-frame-pointer|function-sections|data-sections|strict-aliasing|fast-math|common|stack-protector(-strong|-all)?|unwind-tables|asynchronous-unwind-tables|visibility-inlines-hidden|signed-char|unsigned-char)|fvisibility=(hidden|default|protected)|pthread|W(no-)?[a-zA-Z0-9_-]+|Werror=[a-zA-Z0-9_-]+|pedantic(-errors)?|w|std=(c|gnu)(\+\+)?(89|90|99|03|11|14|17|18|20|23|2a|2b|2c|2x|26|98))$`)
 	rustOption  = regexp.MustCompile(`^(-C(metadata=[0-9a-f]{1,32}|opt-level=[0-3sz]|embed-bitcode=(yes|no)|debuginfo=[012]|strip=(none|debuginfo|symbols)|debug-assertions=(yes|no)|overflow-checks=(yes|no)|panic=(abort|unwind)|codegen-units=[1-9][0-9]{0,2})|--cfg=feature="[a-zA-Z0-9_.+-]+")$`)
 	crateName   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 )

@@ -44,7 +44,7 @@ fn check_isolation() {
 }
 EOF
 sed -i.bak 's/fn main() {/fn main() { check_isolation();/' "$native/build.rs"
-"$chicken" cargo -offline -release -o "$tmp/native-cached" "$native"
+"$chicken" cargo -offline -release "${tls[@]}" -workers "local,$url" -o "$tmp/native-cached" "$native"
 test "$("$tmp/native-cached")" = 42
 echo 'Verified native C and C++ archives, package confinement and offline cc cache reuse'
 
@@ -77,11 +77,9 @@ echo 'fn main() { println!("{}", arithmetic::answer(chicken_native::value())); }
 "$chicken" cargo -offline "${tls[@]}" -workers "$url" -o "$tmp/mixed-demo" "$mixed" 2>&1 | tee "$tmp/mixed.log"
 test "$("$tmp/mixed-demo")" = 42
 test "$(grep -Fc "$url  cargo-rlib  " "$tmp/mixed.log")" = 1
-if grep -F "$url  clang-" "$tmp/mixed.log"; then
-  echo 'Native cc inputs were sent to a remote worker' >&2
-  exit 1
-fi
-echo 'Verified local native dependency with a remote Rust library'
+test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/mixed.log")" = 1
+test "$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")" = 2
+echo 'Verified remote C, C++ and Rust objects with local Cargo linking'
 
 echo '#error expected_C_compile_failure' >> "$native/native/base.c"
 if "$chicken" cargo -offline -o "$tmp/native" "$native" > "$tmp/native-errors" 2>&1; then

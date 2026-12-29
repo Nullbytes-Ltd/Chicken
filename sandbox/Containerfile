@@ -8,6 +8,8 @@ COPY provider.cmake /etc/chicken/provider.cmake
 COPY driver /usr/local/bin/clang
 RUN chmod 755 /usr/local/bin/clang && cp /usr/local/bin/clang /usr/local/bin/clang++ \
     && ln -s clang /usr/local/bin/cc \
+    && ln -s launcher /usr/local/bin/chicken-clang \
+    && ln -s launcher /usr/local/bin/chicken-clang++ \
     && clang --version && rustc -vV && ld.lld --version
 USER 65534:65534
 WORKDIR /tmp

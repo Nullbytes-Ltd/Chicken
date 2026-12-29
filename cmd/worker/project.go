@@ -254,7 +254,14 @@ func cargo(o job.Options) (string, error) {
 		wrapper := filepath.Join(filepath.Dir(launcherPath), "cargo-runner")
 		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+wrapper, "CHICKEN_RUST_TARGET="+target)
 	} else if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
-		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+launcherPath)
+		// Give cc-rs single executable paths, including on Windows SDKs
+		// installed under directories with spaces. Host tools for a cross
+		// build keep HOST_CC/HOST_CXX and the native Rust linker.
+		cc, cxx := "/usr/local/bin/chicken-clang", "/usr/local/bin/chicken-clang++"
+		if runtime.GOOS == "windows" {
+			cc, cxx = filepath.ToSlash(windowsTool("chicken-clang")), filepath.ToSlash(windowsTool("chicken-clang++"))
+		}
+		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+launcherPath, "CC="+cc, "CXX="+cxx)
 	}
 	cmd.Stdout = nil
 	stdout, err := cmd.StdoutPipe()

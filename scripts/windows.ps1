@@ -38,7 +38,9 @@ foreach($helper in 'worker','launcher') {
   go build -trimpath -buildvcs=false -o "$sdk\bin\$helper.exe" "./cmd/$helper"
   if ($LASTEXITCODE) {throw "Build failed for $helper"}
 }
-Copy-Item -LiteralPath "$sdk\bin\launcher.exe" -Destination "$sdk\bin\chicken-rust-link.exe"
+foreach ($aliasName in 'chicken-rust-link','chicken-clang','chicken-clang++') {
+  Copy-Item -LiteralPath "$sdk\bin\launcher.exe" -Destination "$sdk\bin\$aliasName.exe"
+}
 Copy-Item -LiteralPath sandbox\provider.cmake -Destination $sdk
 icacls.exe $sdk /grant '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
 if($LASTEXITCODE){throw 'Cannot grant read-only LPAC access'}

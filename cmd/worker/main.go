@@ -161,7 +161,13 @@ func command(j job.Job) []string {
 		if j.Kind == job.PreCPP {
 			driver += "++"
 		}
-		args = append([]string{driver}, j.Flags...)
+		args = []string{driver}
+		if runtime.GOOS == "darwin" {
+			// Match the fixed settings of the signed Cargo helper. No
+			// local overlay or driver configuration comes from the client.
+			args = append(args, "--no-default-config", "-fno-crash-diagnostics", "-fno-modules", "-fintegrated-as")
+		}
+		args = append(args, j.Flags...)
 		args = append(args, "-c", j.Input.Name)
 	case job.CargoLib:
 		args = []string{"/usr/bin/rustc", "--edition=" + j.Edition, "--crate-type=rlib", "--crate-name", j.CrateName}

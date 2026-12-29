@@ -3,16 +3,13 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
@@ -34,6 +31,9 @@ func main() {
 		os.Exit(1)
 	}
 	compiler, args := os.Args[1], os.Args[2:]
+	if cc, ok := cargoCompiler(os.Args[0]); ok {
+		compiler, args = cc, os.Args[1:]
+	}
 	var done bool
 	var err error
 	switch name := strings.TrimSuffix(filepath.Base(compiler), ".exe"); {
@@ -66,37 +66,9 @@ func local(compiler string, args []string) error {
 }
 
 func dispatch(j job.Job, out string) (bool, error) {
-	if err := j.Validate(false); err != nil {
+	data, err := relay.Compile(context.Background(), j)
+	if err != nil || data == nil {
 		return false, err
 	}
-	b, err := json.Marshal(j)
-	if err != nil {
-		return false, err
-	}
-	client := http.Client{Timeout: 340 * time.Second, Transport: &http.Transport{
-		DialContext: relay.Dial,
-	}}
-	res, err := client.Post("http://chicken/compile", "application/json", bytes.NewReader(b))
-	if err != nil {
-		return false, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNoContent {
-		return false, nil
-	}
-	if res.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("relay rejected %s (%d)", j.Input.Name, res.StatusCode)
-	}
-	raw, err := job.Read(res.Body, 12<<20)
-	var result job.Result
-	if err != nil || job.Decode(raw, &result) != nil {
-		return false, errors.New("invalid compiler reply")
-	}
-	if result.Error != "" {
-		return false, errors.New(result.Error)
-	}
-	if len(result.Data) == 0 || len(result.Data) > job.MaxObject {
-		return false, errors.New("invalid compiler artifact")
-	}
-	return true, os.WriteFile(out, result.Data, 0600)
+	return true, os.WriteFile(out, data, 0600)
 }

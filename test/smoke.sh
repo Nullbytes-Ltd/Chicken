@@ -111,6 +111,15 @@ grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 if [[ $(uname -s) == Darwin ]]; then
   source test/macos-cargo.sh
   source test/macos-cc.sh
+else
+  export XDG_CACHE_HOME="$tmp/cache"
+  "$chicken" cargo -o "$tmp/native" examples/cargo-cc
+  test "$("$tmp/native")" = 42
+  "$chicken" cargo -offline "${tls[@]}" -workers "$url" -o "$tmp/native-remote" examples/cargo-cc 2>&1 | tee "$tmp/native.log"
+  test "$("$tmp/native-remote")" = 42
+  test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/native.log")" = 1
+  test "$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/native.log")" = 2
+  echo 'Verified remote Cargo C and C++ objects with offline dependency reuse'
 fi
 source test/dependencies.sh
 if [[ $(uname -s) == Darwin ]]; then

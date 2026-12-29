@@ -8,7 +8,41 @@ import (
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
 )
+
+// Cargo build scripts expect CC and CXX to behave like Clang. Use the
+// sandbox's actual driver for probes, preprocessing and local fallbacks.
+// Never consult CC/CXX here: they point back to this launcher.
+func cargoCompiler(exe string) (string, bool) {
+	name, ok := strings.CutPrefix(strings.TrimSuffix(filepath.Base(exe), ".exe"), "chicken-")
+	if !ok || (name != "clang" && name != "clang++") {
+		return "", false
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("CHICKEN_SDK"), "bin", name+".exe"), true
+	}
+	return "/usr/local/bin/" + name, true
+}
+
+// cc-rs repeats the native target on the command line. The matching
+// worker already defaults to this ABI. Other targets stay local.
+func nativeTarget(arg string) bool {
+	if arg == "-m64" && runtime.GOARCH == "amd64" {
+		return true
+	}
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	if arch == "" {
+		return false
+	}
+	switch runtime.GOOS {
+	case "linux":
+		return arg == "--target="+arch+"-unknown-linux-gnu" || arg == "--target="+arch+"-pc-linux-gnu"
+	case "windows":
+		return arg == "--target="+arch+"-pc-windows-gnu" || arg == "--target="+arch+"-w64-windows-gnu"
+	}
+	return false
+}
 
 type clangPlan struct {
 	preprocess []string
@@ -46,6 +80,8 @@ func planClang(args []string) (clangPlan, bool) {
 			plan.preprocess = append(plan.preprocess, arg)
 			i++
 			arg = args[i]
+		case nativeTarget(arg) && os.Getenv("HOST") != "" && os.Getenv("HOST") == os.Getenv("TARGET"):
+			// Preprocessing only. Do not send target selection to a worker.
 		case arg == "-c":
 			compile = true
 			continue
@@ -85,6 +121,15 @@ func planClang(args []string) (clangPlan, bool) {
 }
 
 func clang(compiler string, args []string, cpp bool) (bool, error) {
+	if _, cargo := cargoCompiler(os.Args[0]); cargo {
+		// Compiler detection and cc-rs option checks stay on the initiator.
+		for _, arg := range args {
+			switch filepath.Base(arg) {
+			case "flag_check.c", "flag_check.cpp", "flag_check":
+				return false, nil
+			}
+		}
+	}
 	plan, ok := planClang(args)
 	if !ok {
 		return false, nil
@@ -92,28 +137,9 @@ func clang(compiler string, args []string, cpp bool) (bool, error) {
 	cmd := exec.Command(compiler, plan.preprocess...)
 	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	j, ok, err := relay.Preprocess(cmd, cpp, plan.flags)
+	if err != nil || !ok {
 		return false, err
-	}
-	if err = cmd.Start(); err != nil {
-		return false, err
-	}
-	data, readErr := job.Read(stdout, job.MaxInput)
-	if readErr != nil {
-		stdout.Close()
-	}
-	err = cmd.Wait()
-	if readErr != nil {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	j := job.Job{Kind: job.PreC, Input: job.File{Name: "unit.i", Data: data}, Flags: plan.flags}
-	if cpp {
-		j.Kind = job.PreCPP
-		j.Input.Name = "unit.ii"
 	}
 	return dispatch(j, plan.out)
 }

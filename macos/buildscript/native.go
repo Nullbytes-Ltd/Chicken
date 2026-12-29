@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"debug/macho"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
 )
 
 // All work stays under the enclosing project XPC service's group, deadline,
@@ -43,9 +50,10 @@ func (b *nativeBridge) compile(ctx context.Context, t nativeTools, r nativeReque
 		compiler, language = t.ClangXX, "c++"
 	}
 	base := []string{"--no-default-config", "-fno-crash-diagnostics", "-fno-modules", "-fintegrated-as",
-		"-isysroot", t.SDK, "-ivfsoverlay", overlay, "-x", language, "-c", "-fPIC", "-ffunction-sections", "-fdata-sections"}
+		"-isysroot", t.SDK, "-ivfsoverlay", overlay, "-x", language}
+	flags := []string{"-fPIC", "-ffunction-sections", "-fdata-sections"}
 	if opt := os.Getenv("OPT_LEVEL"); len(opt) == 1 && strings.Contains("0123sz", opt) {
-		base = append(base, "-O"+opt)
+		flags = append(flags, "-O"+opt)
 	}
 	for _, inc := range r.includes {
 		path := filepath.Join(dir, inc)
@@ -54,24 +62,119 @@ func (b *nativeBridge) compile(ctx context.Context, t nativeTools, r nativeReque
 		}
 		base = append(base, "-I", path)
 	}
-	base = append(base, r.flags...)
+	// Defines are expanded here. Paths, SDK options and the VFS overlay
+	// are local inputs and must never become worker arguments.
+	for _, flag := range r.flags {
+		if strings.HasPrefix(flag, "-D") {
+			base = append(base, flag)
+		} else {
+			flags = append(flags, flag)
+		}
+	}
+	base = append(base, flags...)
 	archive := filepath.Join(dir, "archive.a")
 	pack := []string{"-static", "-o", archive}
+	sources := make([]string, len(r.files))
 	for i, src := range r.files {
 		path := filepath.Join(dir, src)
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
 			return errors.New("missing native source file")
 		}
-		obj := filepath.Join(dir, strconv.Itoa(i)+".o")
-		if err := runTool(ctx, dir, compiler, append(base, "-o", obj, path)); err != nil {
-			return err
+		sources[i] = path
+		pack = append(pack, filepath.Join(dir, strconv.Itoa(i)+".o"))
+	}
+	plan := nativePlan{dir: dir, compiler: compiler, args: base, flags: flags, cpp: r.cpp}
+	lanes := 1
+	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
+		plan.dispatch = relay.Compile
+		// Cargo receives the validated project lane count through --jobs.
+		if n, err := strconv.Atoi(os.Getenv("NUM_JOBS")); err == nil && n > 1 {
+			lanes = min(n, 4)
 		}
-		pack = append(pack, obj)
+	}
+	if err := compileUnits(ctx, len(sources), lanes, func(ctx context.Context, i int) error {
+		return plan.unit(ctx, sources[i], pack[3+i])
+	}); err != nil {
+		return err
 	}
 	if err := runTool(ctx, dir, t.Libtool, pack); err != nil {
 		return err
 	}
 	return publish(b.dst, "lib"+r.name+".a", archive)
+}
+
+// compileUnits overlaps remote requests but always associates the returned
+// object with its source index. Join all work before archiving or cleanup.
+func compileUnits(ctx context.Context, count, lanes int, unit func(context.Context, int) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	for lane := 0; lane < min(lanes, count); lane++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := lane; i < count && ctx.Err() == nil; i += lanes {
+				if err := unit(ctx, i); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+type nativePlan struct {
+	dir, compiler string
+	args, flags   []string
+	cpp           bool
+	dispatch      func(context.Context, job.Job) ([]byte, error)
+	local         sync.Mutex
+}
+
+func (p *nativePlan) unit(ctx context.Context, src, obj string) error {
+	// Keep local Clang processes serial within this Cargo job, even while
+	// multiple workers compile earlier preprocessed units.
+	if p.dispatch != nil {
+		cmd := toolCommand(ctx, p.dir, p.compiler, append(p.args[:len(p.args):len(p.args)], "-E", "-o", "-", src))
+		var log toolLog
+		cmd.Stderr = &log
+		p.local.Lock()
+		j, ok, err := relay.Preprocess(cmd, p.cpp, p.flags)
+		p.local.Unlock()
+		if err != nil {
+			return fmt.Errorf("preprocess %s: %w: %s", filepath.Base(src), err, log)
+		}
+		if ok {
+			data, err := p.dispatch(ctx, j)
+			if err != nil {
+				return fmt.Errorf("compile %s: %w", filepath.Base(src), err)
+			}
+			if data != nil {
+				if !nativeObject(data) {
+					return errors.New("expected a native Mach-O object from worker")
+				}
+				return os.WriteFile(obj, data, 0600)
+			}
+		}
+	}
+	p.local.Lock()
+	defer p.local.Unlock()
+	return runTool(ctx, p.dir, p.compiler, append(p.args[:len(p.args):len(p.args)], "-c", "-o", obj, src))
+}
+
+// Only thin, native object files belong in the static archive. Keep
+// executables, archives and objects for another architecture out of libtool.
+func nativeObject(data []byte) bool {
+	cpu := macho.CpuArm64
+	if runtime.GOARCH == "amd64" {
+		cpu = macho.CpuAmd64
+	}
+	u32 := binary.LittleEndian.Uint32
+	return len(data) >= 32 && len(data) <= job.MaxObject && u32(data) == macho.Magic64 &&
+		u32(data[4:]) == uint32(cpu) && u32(data[12:]) == uint32(macho.TypeObj) &&
+		u32(data[16:]) > 0 && uint64(u32(data[20:])) <= uint64(len(data)-32)
 }
 
 // The compiler sees only private regular files. In particular it cannot
@@ -142,11 +245,16 @@ func (l *toolLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runTool(ctx context.Context, dir, tool string, args []string) error {
+func toolCommand(ctx context.Context, dir, tool string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"LANG=C", "HOME=" + dir, "TMPDIR=" + dir, "PATH=" + filepath.Dir(tool) + ":/usr/bin:/bin"}
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func runTool(ctx context.Context, dir, tool string, args []string) error {
+	cmd := toolCommand(ctx, dir, tool, args)
 	var log toolLog
 	cmd.Stderr, cmd.Stdout = &log, &log
 	if err := cmd.Run(); err != nil {
