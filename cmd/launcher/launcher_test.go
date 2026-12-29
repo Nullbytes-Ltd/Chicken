@@ -26,6 +26,15 @@ func TestRustPlan(t *testing.T) {
 	if !ok || p.suffix != "-abcd" || !slices.Contains(p.metadata, "--emit=dep-info,metadata") || !slices.Contains(p.flags, "-Cmetadata=0123") {
 		t.Fatal(p)
 	}
+	apple := slices.Clone(args)
+	apple[slices.Index(apple, "--emit=dep-info,metadata,link")] = "--emit=dep-info,link"
+	p, ok = planRust(append(apple, "-C", "split-debuginfo=unpacked"))
+	if !ok || !slices.Contains(p.metadata, "--emit=dep-info") || !slices.Contains(p.flags, "-Csplit-debuginfo=unpacked") {
+		t.Fatal(p)
+	}
+	if _, ok := planRust(append(apple, "-C", "split-debuginfo=unknown")); ok {
+		t.Fatal("unrecognized split debug format accepted")
+	}
 	for _, extra := range []string{"--extern foo=/tmp/foo.rlib", "-C linker=example", "--crate-type proc-macro", "--test", "--print sysroot"} {
 		if _, ok = planRust(append(args, strings.Fields(extra)...)); ok {
 			t.Errorf("did not keep %s local", extra)

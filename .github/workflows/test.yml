@@ -17,6 +17,7 @@ jobs:
           cache: true
       - name: Native macOS tests and signing
         run: |
+          CHICKEN_TEST_MAC_TOOLS=1 go test -count=1 -v -run TestMacCargoArguments ./cmd/launcher
           make test
           make macos
       - name: Verify App Sandbox and XPC, owner consent and mutual TLS builds

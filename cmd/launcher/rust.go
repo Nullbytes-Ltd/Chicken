@@ -78,6 +78,11 @@ func planRust(args []string) (rustPlan, bool) {
 			case arg == "--emit=dep-info,metadata,link":
 				emit = true
 				p.metadata[i] = "--emit=dep-info,metadata"
+			case arg == "--emit=dep-info,link":
+				// Cargo sometimes omits a separate metadata output for a
+				// top-level library. Still discover sources inside the project.
+				emit = true
+				p.metadata[i] = "--emit=dep-info"
 			case strings.HasPrefix(arg, "--error-format="), strings.HasPrefix(arg, "--json="), strings.HasPrefix(arg, "--diagnostic-width="):
 			case strings.HasSuffix(arg, ".rs") && job.SafePath(filepath.ToSlash(arg)) && p.source == "":
 				p.source = filepath.ToSlash(arg)

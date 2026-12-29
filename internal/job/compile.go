@@ -23,8 +23,10 @@ var (
 )
 
 func ClangOption(arg string) bool { return len(arg) <= 256 && clangOption.MatchString(arg) }
-func RustOption(arg string) bool  { return len(arg) <= 256 && rustOption.MatchString(arg) }
-func (j Job) IsUnit() bool        { return j.Kind == PreC || j.Kind == PreCPP || j.Kind == CargoLib }
+func RustOption(arg string) bool {
+	return arg == "-Csplit-debuginfo=unpacked" || len(arg) <= 256 && rustOption.MatchString(arg)
+}
+func (j Job) IsUnit() bool { return j.Kind == PreC || j.Kind == PreCPP || j.Kind == CargoLib }
 
 func (j Job) validateUnit() error {
 	if j.Size() > MaxInput || len(j.Input.Data) == 0 || len(j.Flags) > 64 {
