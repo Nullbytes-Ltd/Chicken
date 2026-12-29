@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Run only with the checked-in, trusted examples. Never run arbitrary build
+# output in this script. Keys and host policy live in a disposable directory.
+set -euo pipefail
+umask 077
+tmp=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+chicken="$PWD/bin/chicken"
+export XDG_CONFIG_HOME="$tmp/config"
+"$chicken" init
+# CI explicitly permits a busy host. The worker must still check its limits.
+sed -i 's/"allow_busy": false/"allow_busy": true/' "$XDG_CONFIG_HOME/chicken/host.json"
+
+"$chicken" build -o "$tmp/c" examples/c/main.c examples/c/sum.c examples/c/sum.h
+test "$("$tmp/c")" = 42
+
+# One ephemeral CA and two identities with separate purposes.
+(
+ cd "$tmp"
+ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+   -subj /CN=Chicken-test-CA -keyout ca.key -out ca.pem -days 1
+ for role in server client; do
+   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+     -keyout "$role.key" -subj "/CN=$role" -out "$role.csr"
+   printf 'extendedKeyUsage=%sAuth\n' "$role" > extension
+   if [[ "$role" = server ]]; then echo 'subjectAltName=IP:127.0.0.1' >> extension; fi
+   openssl x509 -req -in "$role.csr" -CA ca.pem -CAkey ca.key -CAcreateserial \
+     -out "$role.pem" -days 1 -extfile extension
+ done
+)
+"$chicken" agent -ca "$tmp/ca.pem" -cert "$tmp/server.pem" -key "$tmp/server.key" &
+pid=$!
+url=https://127.0.0.1:7443
+tls=(-ca "$tmp/ca.pem" -cert "$tmp/client.pem" -key "$tmp/client.key")
+for i in {1..50}; do
+  kill -0 "$pid"
+  if curl --silent --max-time 1 --cacert "$tmp/ca.pem" --cert "$tmp/client.pem" --key "$tmp/client.key" "$url/" >/dev/null; then break; fi
+  sleep .2
+done
+if curl --silent --max-time 3 --cacert "$tmp/ca.pem" "$url/" >/dev/null; then
+  echo "Unauthenticated connection succeeded" >&2
+  exit 1
+fi
+"$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/cpp" examples/cpp/main.cpp examples/cpp/answer.cpp
+test "$("$tmp/cpp")" = 42
+"$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/rust" examples/rust/main.rs examples/rust/math.rs
+test "$("$tmp/rust")" = 42
+"$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/hello" examples/rust/hello.rs
+test "$("$tmp/hello")" = 'Hello from Chicken!'
+"$chicken" status
+echo "Passed local C, remote C++, remote Rust library and standalone Rust builds."

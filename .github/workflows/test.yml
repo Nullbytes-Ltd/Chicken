@@ -8,10 +8,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false
@@ -26,3 +26,7 @@ jobs:
         run: make image
       - name: Verify the kernel limits and compile a C object
         run: CHICKEN_INTEGRATION=1 go test -count=1 -v ./internal/sandbox
+      - name: Build, link and check the examples over mutual TLS
+        run: |
+          make build
+          bash test/smoke.sh
