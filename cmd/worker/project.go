@@ -47,6 +47,26 @@ func windowsTool(name string) string {
 	return filepath.Join(os.Getenv("CHICKEN_SDK"), "bin", name+".exe")
 }
 
+// Keep a single copy in the job, on the same volume as Cargo's private
+// build directories. Never create a hard link to the read-only SDK.
+func stageProjectShell() error {
+	src, err := os.Open(filepath.Join(os.Getenv("CHICKEN_SDK"), "shell", "cmd.exe"))
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(filepath.Join(scratchDir(), "project-shell.exe"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	closeErr := dst.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
 // Probe child creation in the same disposable LPAC and Job Object as
 // the isolation checks. Never grant a project relay for these fixed inputs.
 func probeWindowsProjects() error {
@@ -92,6 +112,11 @@ func runProject(j job.Job) error {
 		buildRoot = filepath.Join(scratchDir(), "out")
 		launcherPath = filepath.ToSlash(windowsTool("launcher"))
 		providerPath = filepath.ToSlash(filepath.Join(os.Getenv("CHICKEN_SDK"), "provider.cmake"))
+		if j.Kind == job.Cargo {
+			if err := stageProjectShell(); err != nil {
+				return fmt.Errorf("stage Cargo project shell: %w", err)
+			}
+		}
 	}
 	if err := os.Mkdir(sourceRoot, 0700); err != nil {
 		return err

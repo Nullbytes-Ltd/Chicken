@@ -289,8 +289,10 @@ fn main() {
     let mut input=File::open("NUL").unwrap();
     private(&input);
     assert_eq!(input.read(&mut [0;16]).unwrap(),0);
+    assert!(input.write(b"wrong direction").is_err());
     let mut out=File::create("nul").unwrap();
     private(&out);
+    assert!(out.read(&mut [0;8]).is_err());
     out.write_all(&[7; 128*1024]).unwrap();
     let mut append=OpenOptions::new().append(true).create(true).open("NuL").unwrap();
     private(&append);
@@ -323,10 +325,13 @@ fn main() {
         fs::write(name,b"keep").unwrap();
         assert_eq!(fs::read(name).unwrap(),b"keep");
     }
+    let restricted=std::env::temp_dir().join(".ordinary-container");
+    assert_eq!(File::open(restricted).unwrap_err().kind(),std::io::ErrorKind::PermissionDenied);
     assert!(File::open(r"\\.\pipe\LOCAL\missing-NUL").is_err());
     assert!(File::create_new("NUL").is_err());
     let shell=std::env::var("COMSPEC").unwrap();
     assert!(shell.to_ascii_lowercase().ends_with(r"\shell\cmd.exe"), "{shell}");
+    assert!(std::env::current_exe().unwrap().with_file_name("cmd.exe").is_file());
     for program in [&shell[..],"cmd"] {
         let out=std::process::Command::new(program).args(["/d","/c","echo discarded >NUL 2>&1"]).output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),"{program} {out:?}");

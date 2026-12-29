@@ -27,6 +27,10 @@ func main() {
 		if strings.HasPrefix(os.Getenv("CARGO_CRATE_NAME"), "build_script_") &&
 			os.Getenv("CARGO_BIN_NAME") == "" && !slices.Contains(os.Args, "-shared") {
 			args = append(args, filepath.Join(bin, "build-script.a"))
+			if err := buildScriptShell(os.Getenv("CHICKEN_SCRATCH"), os.Args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "Cargo project shell:", err)
+				os.Exit(1)
+			}
 		}
 		args = append(args, os.Args[1:]...)
 		if err := local(filepath.Join(bin, "clang.exe"), args); err != nil {
@@ -66,6 +70,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, "chicken launcher:", err)
 		os.Exit(1)
 	}
+}
+
+// Rust searches the build script's own directory before System32 and
+// the parent PATH. Place the project shell only in the pinned Cargo
+// layout for host build scripts. os.Link never replaces an existing file.
+func buildScriptShell(scratch string, args []string) error {
+	i := slices.Index(args, "-o")
+	if i < 0 || i+1 >= len(args) || !filepath.IsAbs(scratch) {
+		return nil
+	}
+	root := filepath.Join(scratch, "out")
+	rel, err := filepath.Rel(root, args[i+1])
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 6 || (parts[0] != "debug" && parts[0] != "release") || parts[1] != "build" ||
+		parts[4] != "out" || !strings.HasPrefix(parts[5], "build_script_") || !strings.HasSuffix(parts[5], ".exe") {
+		return nil
+	}
+	return os.Link(filepath.Join(scratch, "project-shell.exe"), filepath.Join(root, filepath.Dir(rel), "cmd.exe"))
 }
 
 func local(compiler string, args []string) error {

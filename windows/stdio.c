@@ -67,6 +67,9 @@ static BOOL start_pump(HANDLE server, BOOL send_eof) {
 }
 
 static BOOL CALLBACK start_null(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
     WCHAR name[80];
     swprintf(name, ARRAYSIZE(name), L"\\\\.\\pipe\\LOCAL\\Chicken.Null.%lu", GetCurrentProcessId());
     HANDLE server = CreateNamedPipeW(name,
