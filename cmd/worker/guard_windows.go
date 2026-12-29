@@ -50,5 +50,10 @@ func checkSandbox() error {
 	if !os.IsPermission(err) {
 		return fmt.Errorf("cannot verify SDK permissions: %w", err)
 	}
+	if os.Getenv("CHICKEN_PIPE") != "" {
+		if err := startNullPipe(); err != nil {
+			return fmt.Errorf("private null streams: %w", err)
+		}
+	}
 	return nil
 }

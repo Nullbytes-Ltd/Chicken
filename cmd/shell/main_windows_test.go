@@ -1,6 +1,36 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+const pipe = `\\.\pipe\LOCAL\ck-0123456789abcdef0123456789abcdef`
+
+func TestCompoundCommand(t *testing.T) {
+	raw := `"X:\shell\cmd.exe" /v:on /s /d /c "(echo ^>NUL & tool >NUL) && echo !v!"`
+	want := `"X:\shell\cmd.exe" /v:on /s /d /c "(echo ^>NUL & tool >` + pipe + `) && echo !v!"`
+	got, null, err := projectCommand(raw, pipe)
+	if got != want || err != nil || null != (streams{}) {
+		t.Fatalf("%q, %+v, %v", got, null, err)
+	}
+	if _, _, err = projectCommand(raw, pipe+" & bad"); err == nil {
+		t.Fatal("untrusted endpoint accepted")
+	}
+}
+
+func TestStreamOptions(t *testing.T) {
+	argv := []string{"-i", "nUL:", "--output=NUL", `/log:\\.\NUL`, "-I", "NUL", "NUL", "-i", "NUL.txt", "--output=nul suffix", "--", "-i", "NUL"}
+	want := []string{"-i", pipe, "--output=" + pipe, "/log:" + pipe, "-I", "NUL", "NUL", "-i", "NUL.txt", "--output=nul suffix", "--", "-i", "NUL"}
+	options := []string{"-i", "--output=", "/log:"}
+	got, err := toolArgs(argv, options, pipe)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err = toolArgs(argv, options, "fake"); err == nil {
+		t.Fatal("invalid endpoint accepted")
+	}
+}
 
 func TestLiteralNullRedirects(t *testing.T) {
 	for _, tc := range []struct {

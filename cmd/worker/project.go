@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 )
 
 var sourceRoot = "/build/src"
@@ -124,6 +125,7 @@ func runProject(j job.Job) error {
 	if err := os.Chdir(sourceRoot); err != nil {
 		return err
 	}
+	spare := job.MaxProject - j.Size()
 	for _, f := range j.Files {
 		if err := os.MkdirAll(filepath.Dir(f.Name), 0700); err != nil {
 			return err
@@ -131,6 +133,17 @@ func runProject(j job.Job) error {
 		mode := os.FileMode(0600)
 		if f.Executable {
 			mode = 0700
+		}
+		if runtime.GOOS == "windows" {
+			switch strings.ToLower(filepath.Ext(f.Name)) {
+			case ".bat", ".cmd":
+				body, err := winbatch.Rewrite(string(f.Data), os.Getenv("CHICKEN_NUL"), spare)
+				if err != nil {
+					return fmt.Errorf("stage %s: %w", f.Name, err)
+				}
+				spare -= len(body) - len(f.Data)
+				f.Data = []byte(body)
+			}
 		}
 		if err := os.WriteFile(f.Name, f.Data, mode); err != nil {
 			return err
@@ -194,7 +207,8 @@ func tool(name string, args ...string) *exec.Cmd {
 		cmd.Stdin = os.Stdin
 		// Only the project's tools see the private command processor.
 		shell := filepath.Join(os.Getenv("CHICKEN_SDK"), "shell")
-		cmd.Env = append(windowsEnv(), "ComSpec="+filepath.Join(shell, "cmd.exe"), "PATH="+shell+";"+os.Getenv("PATH"))
+		tools := filepath.Join(os.Getenv("CHICKEN_SDK"), "tools")
+		cmd.Env = append(windowsEnv(), "ComSpec="+filepath.Join(shell, "cmd.exe"), "PATH="+shell+";"+os.Getenv("PATH")+";"+tools)
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		return cmd
 	}

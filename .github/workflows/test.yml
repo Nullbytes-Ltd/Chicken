@@ -46,6 +46,7 @@ jobs:
           $env:APPDATA=Join-Path $env:RUNNER_TEMP 'chicken-test'
           ./scripts/windows.ps1
           $env:CHICKEN_TEST_SDK=Join-Path $env:APPDATA 'chicken\toolchains\native'
+          ./test/windows-stream-tool.ps1
           go test -count=1 -v -run TestWindows ./internal/sandbox
   verify:
     runs-on: ubuntu-24.04

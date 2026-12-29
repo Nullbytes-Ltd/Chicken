@@ -1,6 +1,6 @@
 // The project-only command processor handles literal null redirects before
 // delegating to Windows' own cmd.exe inside the same LPAC and Job Object.
-// No project script is rewritten and the broker never parses commands.
+// The broker never parses commands.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,7 +24,7 @@ type streams struct{ stdin, stdout, stderr bool }
 // Accept a simple /C command and a suffix made entirely of null redirects.
 // Shell syntax, interpolation, quoting inside commands and other destinations
 // must be interpreted entirely by cmd, never partially by Chicken.
-var invocation = regexp.MustCompile(`(?i)^(?:"[^"]+"|[^" \t]+)[ \t]+(?:(?:/d|/s|/q)[ \t]+)*/c[ \t]+`)
+var invocation = regexp.MustCompile(`(?i)^(?:"[^"]+"|[^" \t]+)[ \t]+(?:(?:/d|/s|/q|/[ve]:(?:on|off))[ \t]+)*/c[ \t]+`)
 var redirect = regexp.MustCompile(`(?i)^([012]?)(>>?|<)[ \t]*(nul:?|&1)(?:[ \t]+|$)`)
 
 func splitNull(raw string) (string, streams) {
@@ -79,6 +80,30 @@ func splitNull(raw string) (string, streams) {
 	return prefix + command, null
 }
 
+// Preserve the raw command including cmd's outer /S /C quotation pair.
+func projectCommand(raw, pipe string) (string, streams, error) {
+	if cmd, null := splitNull(raw); null != (streams{}) {
+		return cmd, null, nil
+	}
+	prefix := invocation.FindString(raw)
+	if prefix == "" || !strings.ContainsAny(raw, "<>") {
+		return raw, streams{}, nil
+	}
+	i, j := len(prefix), len(strings.TrimRight(raw, " \t"))
+	if j > i+1 && raw[i] == '"' && raw[j-1] == '"' {
+		i++
+		j--
+	}
+	if j <= i {
+		return raw, streams{}, nil
+	}
+	body, err := winbatch.Rewrite(raw[i:j], pipe, 8191-len(raw))
+	if err != nil {
+		return "", streams{}, err
+	}
+	return raw[:i] + body + raw[j:], streams{}, nil
+}
+
 func run() error {
 	var container, n uint32
 	const tokenIsAppContainer = 29
@@ -86,12 +111,22 @@ func run() error {
 	if err != nil || container != 1 {
 		return fmt.Errorf("project shell requires AppContainer")
 	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Base(self), "cmd.exe") {
+		return runTool(self)
+	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
 	exe := filepath.Join(system, "cmd.exe")
-	raw, null := splitNull(windows.UTF16PtrToString(windows.GetCommandLine()))
+	raw, null, err := projectCommand(windows.UTF16PtrToString(windows.GetCommandLine()), os.Getenv("CHICKEN_NUL"))
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(exe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: raw}
 	cmd.Env = append(os.Environ(), "ComSpec="+exe)

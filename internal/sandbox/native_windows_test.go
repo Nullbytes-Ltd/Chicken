@@ -171,6 +171,32 @@ func TestWindowsRegistry(t *testing.T) {
 	}
 }
 
+func TestWindowsPrecompiledTool(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" || os.Getenv("CHICKEN_TEST_STREAM_TOOL") != "1" {
+		t.Skip("requires staged stream fixture")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	j := job.Job{Kind: job.CMake, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.24)
+project(test LANGUAGES C)
+execute_process(COMMAND stream-fixture -i NUL --output=NuL NUL "with spaces & more"
+  WORKING_DIRECTORY "$ENV{TEMP}" OUTPUT_VARIABLE out OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE status)
+if(NOT status STREQUAL "17" OR NOT out STREQUAL "unchanged")
+  message(FATAL_ERROR "precompiled tool failed: ${status} ${out}")
+endif()
+add_executable(test main.c)
+`)},
+		{Name: "main.c", Data: []byte("int main(void){return 0;}")},
+	}}
+	data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: http.NotFoundHandler()})
+	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+		t.Fatalf("tool: %d bytes, %v", len(data), err)
+	}
+}
+
 func TestWindowsProjects(t *testing.T) {
 	dir := os.Getenv("CHICKEN_TEST_SDK")
 	if dir == "" {
@@ -187,6 +213,11 @@ execute_process(COMMAND "$ENV{ComSpec}" /D /C "echo ignored >NUL"
                 OUTPUT_VARIABLE captured RESULT_VARIABLE status)
 if(NOT status STREQUAL "0" OR NOT captured STREQUAL "")
   message(FATAL_ERROR "null redirection failed, result ${status}")
+endif()
+execute_process(COMMAND "${CMAKE_C_COMPILER}" -E "${CMAKE_SOURCE_DIR}/answer.c" -o "$ENV{CHICKEN_NUL}"
+                OUTPUT_VARIABLE captured RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT captured STREQUAL "")
+  message(FATAL_ERROR "Clang output path failed, result ${status}")
 endif()
 add_library(answer STATIC answer.c)
 add_executable(demo main.cpp)
@@ -268,6 +299,23 @@ func TestWindowsDependencyNUL(t *testing.T) {
 		{Name: "src/main.rs", Data: []byte("fn main(){vendor::check();}")},
 		{Name: "vendor/Cargo.toml", Data: []byte("[package]\nname=\"vendor\"\nversion=\"1.0.0\"\nedition=\"2021\"\n")},
 		{Name: "vendor/src/lib.rs", Data: []byte("pub fn check(){assert_eq!(env!(\"NULL_TEST\"),\"ok\");}")},
+		{Name: "vendor/check.CmD", Data: []byte(`@echo off
+setlocal EnableDelayedExpansion
+set "msg=visible"
+for %%i in (one two three) do (
+    if "%%i"=="two" (
+        echo discard >>"NUL" 2>&1
+    ) else (
+        >NUL echo ignored
+    )
+    call inner.bat || exit /b 31
+)
+(echo more & echo discarded) >NUL 2>&1
+echo !msg!
+echo ^>NUL
+exit /b 23
+`)},
+		{Name: "vendor/inner.bat", Data: []byte("@echo off\r\necho ignore <NUL 2>NUL >NUL && exit /b 0\r\nexit /b 32\r\n")},
 		{Name: "vendor/build.rs", Data: []byte(`
 use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, os::windows::io::{AsRawHandle, FromRawHandle}};
 use std::ffi::c_void;
@@ -306,6 +354,13 @@ fn main() {
         }
     }
     let null=std::ptr::null_mut();
+    let pipe=std::env::var("CHICKEN_NUL").unwrap();
+    assert!(pipe.starts_with(r"\\.\pipe\LOCAL\ck-"));
+    for _ in 0..64 {
+        let mut f=OpenOptions::new().read(true).write(true).open(&pipe).unwrap();
+        f.write_all(&[1; 16*1024]).unwrap();
+        for _ in 0..2 { assert_eq!(f.read(&mut [0;16]).unwrap(),0); }
+    }
     let handle=unsafe {CreateFileA(b"nUl\0".as_ptr(),0xc0000000,3,null,3,0,null)};
     assert_ne!(handle as isize,-1);
     let mut f=unsafe {File::from_raw_handle(handle)};
@@ -336,6 +391,12 @@ fn main() {
         let out=std::process::Command::new(program).args(["/d","/c","echo discarded >NUL 2>&1"]).output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),"{program} {out:?}");
     }
+    let batch=std::process::Command::new(&shell).args(["/d","/c","call check.cmd"]).output().unwrap();
+    assert_eq!(batch.status.code(),Some(23),"{batch:?}");
+    assert_eq!(batch.stdout,b"visible\r\n>NUL\r\n","{batch:?}");
+    assert!(batch.stderr.is_empty(),"{batch:?}");
+    let chain=std::process::Command::new(&shell).args(["/d","/c","echo discarded >NUL && echo visible"]).output().unwrap();
+    assert!(chain.status.success() && chain.stdout==b"visible\r\n" && chain.stderr.is_empty(),"{chain:?}");
     let exit=std::process::Command::new(&shell).args(["/d","/c","exit /b 17 2>nul"]).status().unwrap();
     assert_eq!(exit.code(),Some(17));
     println!("cargo:rustc-env=NULL_TEST=ok");
