@@ -66,7 +66,9 @@ int main(int argc, char **argv) {
         numer = tb.numer;
         denom = tb.denom;
         dispatch_queue_t q = dispatch_get_main_queue();
-        xpc_connection_t peer = xpc_connection_create("dev.nullbytes.Chicken.Runner", q);
+        BOOL project = !strcmp(argv[4], "project") || !strcmp(argv[4], "distributed");
+        const char *service = project ? "dev.nullbytes.Chicken.Project" : "dev.nullbytes.Chicken.Runner";
+        xpc_connection_t peer = xpc_connection_create(service, q);
         xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
             if (xpc_get_type(event) == XPC_TYPE_DICTIONARY)
                 group = (pid_t)xpc_dictionary_get_int64(event, "group");
@@ -80,7 +82,7 @@ int main(int argc, char **argv) {
         xpc_dictionary_set_fd(req, "input", STDIN_FILENO);
         xpc_dictionary_set_fd(req, "output", STDOUT_FILENO);
         xpc_dictionary_set_fd(req, "diagnostics", STDERR_FILENO);
-        if (!strcmp(argv[4], "project") || !strcmp(argv[4], "distributed")) xpc_dictionary_set_fd(req, "relay", 3);
+        if (project) xpc_dictionary_set_fd(req, "relay", 3);
         monitor = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
         dispatch_source_set_timer(monitor, DISPATCH_TIME_NOW, 100*NSEC_PER_MSEC, 10*NSEC_PER_MSEC);
         dispatch_source_set_event_handler(monitor, ^{ sample(); });

@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <xpc/xpc.h>
 #include <unistd.h>
 
@@ -18,17 +19,24 @@ static pid_t launch(xpc_object_t req, NSString *dir, int seconds, int cpu, NSStr
         *error = @"invalid request or toolchain";
         return -1;
     }
+    BOOL project = !strcmp(mode,"project") || !strcmp(mode,"distributed");
+    NSString *expected = project ? @"dev.nullbytes.Chicken.Project" : @"dev.nullbytes.Chicken.Runner";
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:expected]) {
+        *error = @"operation not available on this XPC service";
+        return -1;
+    }
     NSMutableArray<NSString *> *env = [NSMutableArray arrayWithArray:@[
         @"LANG=en_US.UTF-8", @"GOMAXPROCS=2", @"CARGO_NET_OFFLINE=true", @"CARGO_INCREMENTAL=0",
         [@"HOME=" stringByAppendingString:dir], [@"TMPDIR=" stringByAppendingString:dir],
         [@"CHICKEN_SCRATCH=" stringByAppendingString:dir], [@"CARGO_HOME=" stringByAppendingFormat:@"%@/cargo",dir],
         [@"CHICKEN_CANARY=" stringByAppendingString:@(canary)],
-        [NSString stringWithFormat:@"CHICKEN_CPU_SECONDS=%d",(seconds*cpu+999)/1000],
-        [@"CHICKEN_PROVIDER=" stringByAppendingFormat:@"%@/provider.cmake",resources],
-        [@"CHICKEN_LAUNCHER=" stringByAppendingFormat:@"%@/launcher",worker.stringByDeletingLastPathComponent]
+        [NSString stringWithFormat:@"CHICKEN_CPU_SECONDS=%d",(seconds*cpu+999)/1000]
     ]];
     for (NSString *key in tools) [env addObject:[NSString stringWithFormat:@"%@=%@",key,tools[key]]];
-    BOOL project = !strcmp(mode,"project") || !strcmp(mode,"distributed");
+    if (project) {
+        [env addObject:[@"CHICKEN_PROVIDER=" stringByAppendingFormat:@"%@/provider.cmake",resources]];
+        [env addObject:[@"CHICKEN_LAUNCHER=" stringByAppendingFormat:@"%@/launcher",worker.stringByDeletingLastPathComponent]];
+    }
     if (!strcmp(mode,"distributed")) [env addObject:@"CHICKEN_DISTRIBUTE=1"];
     char *vars[40] = {0};
     if (env.count >= 40) { *error = @"invalid tool environment"; return -1; }
@@ -98,7 +106,7 @@ static void serve(xpc_connection_t peer) {
             xpc_object_t started = xpc_dictionary_create(NULL,NULL,0);
             xpc_dictionary_set_int64(started,"group",pid);
             xpc_connection_send_message(peer,started);
-            dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, seconds*NSEC_PER_SEC);
+            uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + seconds*NSEC_PER_SEC;
             __block dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
             dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 40*NSEC_PER_MSEC, 5*NSEC_PER_MSEC);
             dispatch_source_set_event_handler(timer, ^{
@@ -106,7 +114,7 @@ static void serve(xpc_connection_t peer) {
                     int status = 0;
                     pid_t done = waitpid(pid,&status,WNOHANG);
                     if (done == 0 || (done<0 && errno==EINTR)) {
-                        if (dispatch_time(DISPATCH_TIME_NOW,0) >= deadline) {
+                        if (clock_gettime_nsec_np(CLOCK_MONOTONIC) >= deadline) {
                             xpc_dictionary_set_string(reply,"error","runner deadline exceeded");
                             kill(-pid,SIGKILL);
                         }

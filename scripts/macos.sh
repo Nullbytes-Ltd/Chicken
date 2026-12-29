@@ -11,22 +11,25 @@ tmp=$(mktemp -d "$PWD/bin/mac.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 app="$tmp/Chicken.app"
 svc="$app/Contents/XPCServices/dev.nullbytes.Chicken.Runner.xpc"
+project="$app/Contents/XPCServices/dev.nullbytes.Chicken.Project.xpc"
 bin="$svc/Contents/MacOS"
-mkdir -p "$bin" "$svc/Contents/Resources" "$app/Contents/"{MacOS,Resources}
+mkdir -p "$bin" "$svc/Contents/Resources" "$app/Contents/"{MacOS,Resources} "$project/Contents/"{MacOS,Resources}
 export MACOSX_DEPLOYMENT_TARGET=13.0
 CGO_ENABLED=1 go build -trimpath -o "$tmp/chicken" ./cmd/chicken
 CGO_ENABLED=0 go build -trimpath -o "$bin/worker" ./cmd/worker
-CGO_ENABLED=0 go build -trimpath -o "$bin/launcher" ./cmd/launcher
-cp sandbox/provider.cmake "$svc/Contents/Resources/"
+CGO_ENABLED=0 go build -trimpath -o "$project/Contents/MacOS/launcher" ./cmd/launcher
+cp sandbox/provider.cmake "$project/Contents/Resources/"
 xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Broker.m -o "$app/Contents/MacOS/Broker"
 xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Runner.m -o "$bin/Runner"
+cp "$bin/worker" "$bin/Runner" "$project/Contents/MacOS/"
 python3 macos/package.py "$tmp"
 identity=${CHICKEN_SIGN_IDENTITY:--}
 sign() { codesign --force --timestamp=none --sign "$identity" "$@"; }
-for helper in worker launcher; do
-  sign --entitlements "$tmp/inherit.plist" "$bin/$helper"
+for helper in "$bin/worker" "$project/Contents/MacOS/"{worker,launcher}; do
+  sign --entitlements "$tmp/inherit.plist" "$helper"
 done
 sign --entitlements "$tmp/sandbox.plist" "$svc"
+sign --entitlements "$tmp/project.plist" "$project"
 sign "$app"
 sign "$tmp/chicken"
 codesign --verify --deep --strict --verbose=2 "$app"

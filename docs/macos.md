@@ -1,6 +1,6 @@
 # Native macOS hosts
 
-Both `chicken agent` and the initiating CLI run on macOS. A private [XPC service](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html) runs the build in [App Sandbox](https://developer.apple.com/documentation/security/app-sandbox). No Linux VM, container runtime, background daemon or administrator account is required.
+Both `chicken agent` and the initiating CLI run on macOS. Private [XPC services](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html) run the build in [App Sandbox](https://developer.apple.com/documentation/security/app-sandbox). No Linux VM, container runtime, background daemon or administrator account is required.
 
 **Strict is the default.** The macOS backend cannot enforce a hard CPU rate, aggregate memory ceiling, process count and whole-tree termination. Strict therefore refuses local builds, remote initiation and agent startup on a Mac. Inspecting capabilities is safe before approving any jobs. If your host requires hard limits, leave it in Strict mode and use an eligible Linux or Windows host for that platform.
 
@@ -43,7 +43,7 @@ Apple Clang and the selected SDK handle C and C++. Rust uses the native `rustc` 
 
 ```sh
 bin/chicken build -o answer examples/cpp/main.cpp examples/cpp/answer.cpp
-bin/chicken cargo -o rust-demo examples/cargo
+bin/chicken cargo -o rust-demo examples/rust
 bin/chicken cmake -target demo -o demo examples/cmake
 ```
 
@@ -66,9 +66,11 @@ bin/chicken build -workers https://10.0.0.8:7443 \
 
 A project build occupies a local slot. A loopback agent compiling units for that project needs a second free slot. Keep certificates, caches and secrets outside the source snapshot.
 
+**Native build scripts** may fail with "Operation not permitted" on macOS, including the build script in `examples/cargo`. The system can deny execution of freshly generated programs inside the container. This affects some Cargo packages, procedural macros and CMake projects with execution probes. Chicken stops on denial. It never runs those programs on the host. The `examples/rust` Cargo project and standalone Rust inputs work without custom build scripts.
+
 ## Isolation and limits
 
-- The CLI and TLS listener run as the host user. Only the private XPC service runs builds. Its [entitlements](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/EnablingAppSandbox.html) enable App Sandbox without network client or server permissions. The executable-file entitlement allows newly linked Cargo build scripts and CMake probes to run inside the sandbox. Worker and launcher helpers inherit that sandbox. The service receives [read-only exceptions](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/AppSandboxTemporaryExceptionEntitlements.html) for the selected local toolchain directories and Ninja.
+- The CLI and TLS listener run as the host user. Only the private XPC service runs builds. Its [entitlements](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/EnablingAppSandbox.html) enable App Sandbox without network client or server permissions. Separate XPC identities keep project scratch files and relays out of the compile-only service. Worker and launcher helpers inherit that sandbox. The service receives [read-only exceptions](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/AppSandboxTemporaryExceptionEntitlements.html) for the selected local toolchain directories and Ninja.
 - Each invocation has a fresh scratch directory and process group. Jobs under the same service identity share an App Sandbox container. They can potentially access other data in that container. There is no per-job isolation against a hostile teammate or project. Use a dedicated account and trusted inputs. Keep the agent off the public internet.
 - Only initiating projects get a private Unix listener for typed compilation and dependency requests. The CLI keeps the [download cache](projects.md#dependency-cache) in `~/Library/Caches/chicken/downloads-v1`. Cargo uses an offline local registry populated from missing-package diagnostics. CMake uses the dependency provider. Ordinary remote jobs receive no relay or credentials. Use `-offline` to disallow cache misses.
 - Slot locks, credit reservations, deadlines and host pressure checks apply to both roles. The host samples Mach CPU ticks and free plus inactive pages. With the default settings, pressure cancels work even after admission. The worker lowers scheduling priority and sets per-process CPU time, file size, descriptor and core-dump limits.

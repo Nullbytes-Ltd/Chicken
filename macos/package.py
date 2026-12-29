@@ -24,11 +24,17 @@ def info(identity, name, kind):
 
 root = Path(sys.argv[1])
 app = root / "Chicken.app" / "Contents"
-identity = "dev.nullbytes.Chicken.Runner"
-svc = app / "XPCServices" / (identity + ".xpc") / "Contents"
+def service(role):
+    identity = "dev.nullbytes.Chicken." + role
+    contents = app / "XPCServices" / (identity + ".xpc") / "Contents"
+    write(contents / "Info.plist", dict(info(identity, "Runner", "XPC!"),
+                                       XPCService=dict(ServiceType="Application", RunLoopType="dispatch_main")))
+    return contents
+
+
+svc = service("Runner")
+project = service("Project")
 write(app / "Info.plist", dict(info("dev.nullbytes.Chicken", "Broker", "APPL"), LSBackgroundOnly=True))
-write(svc / "Info.plist", dict(info(identity, "Runner", "XPC!"),
-                               XPCService=dict(ServiceType="Application", RunLoopType="dispatch_main")))
 
 # Resolve rustup shims and Homebrew symlinks before sealing the bundle.
 rust = Path(run("rustc", "--print", "sysroot")).resolve()
@@ -50,13 +56,19 @@ for command in (["uname", "-m"], ["sw_vers", "-productVersion"],
                 [tools["RUSTC"], "-vV"], [cc, "--version"]):
     digest.update(run(*command).encode())
 for path in ("macos/Runner.m", "macos/Broker.m", "sandbox/provider.cmake",
-             svc / "MacOS/worker", svc / "MacOS/launcher"):
+             svc / "MacOS/worker", project / "MacOS/launcher"):
     digest.update(Path(path).read_bytes())
 (app / "Resources/toolchain.sha256").write_text(digest.hexdigest() + "\n")
 
-tools["PATH"] = ":".join(dict.fromkeys([str(p.parent) for p in tools.values()] + ["/usr/bin", "/bin"]))
-tools["SDKROOT"] = sdk
-write(svc / "Resources/Tools.plist", {k: str(v) for k, v in tools.items()})
+def configure(contents, binaries):
+    env = {k: str(v) for k, v in binaries.items()}
+    env["PATH"] = ":".join(dict.fromkeys([str(p.parent) for p in binaries.values()] + ["/usr/bin", "/bin"]))
+    env["SDKROOT"] = str(sdk)
+    write(contents / "Resources/Tools.plist", env)
+
+
+configure(svc, {key: tools[key] for key in ("CC", "CXX", "RUSTC")})
+configure(project, tools)
 
 # Read-only exceptions cover only installed toolchains and SDKs. Reject generic
 # install prefixes, which would expose unrelated user files to build scripts.
@@ -66,12 +78,14 @@ for directory in (rust, sdk, cc.resolve().parent.parent, cmake.parent.parent):
     if directory in (Path.home(), Path("/usr/local"), Path("/opt/homebrew")) or len(directory.parts) < 4:
         raise SystemExit(f"install tools in dedicated toolchain directories: {directory}")
     paths.add(str(directory) + "/")
-paths.add(str(ninja))
 write(root / "sandbox.plist", {
     "com.apple.security.app-sandbox": True,
-    # Cargo runs freshly linked build scripts and CMake runs toolchain probes
-    # inside the service container. Grant no user-selected file access.
-    "com.apple.security.files.user-selected.executable": True,
+    "com.apple.security.temporary-exception.files.absolute-path.read-only":
+        sorted(str(p) + "/" for p in {rust, sdk, cc.resolve().parent.parent}),
+})
+paths.add(str(ninja))
+write(root / "project.plist", {
+    "com.apple.security.app-sandbox": True,
     "com.apple.security.temporary-exception.files.absolute-path.read-only": sorted(paths),
 })
 write(root / "inherit.plist", {

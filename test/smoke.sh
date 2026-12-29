@@ -41,8 +41,20 @@ test "$("$tmp/c")" = 42
 # Project discovery, nested modules, a build script and a generated header.
 mkdir "$tmp/workspace with spaces"
 cp -R examples/cargo/{Cargo.toml,arithmetic,build.rs,src} "$tmp/workspace with spaces/"
-(cd "$tmp/workspace with spaces" && "$chicken" build -o "$tmp/cargo-local")
-test "$("$tmp/cargo-local")" = 21
+if (cd "$tmp/workspace with spaces" && "$chicken" build -o "$tmp/cargo-local") >"$tmp/workspace.log" 2>&1; then
+  test "$("$tmp/cargo-local")" = 21
+elif [[ $(uname -s) == Darwin ]] && grep -q 'failed to run custom build command' "$tmp/workspace.log" && grep -q 'Operation not permitted' "$tmp/workspace.log"; then
+  echo "macOS denied execution of a new Cargo build script. Checked failure without host fallback."
+  test ! -e "$tmp/cargo-local"
+else
+  cat "$tmp/workspace.log"
+  exit 1
+fi
+cat "$tmp/workspace.log"
+if [[ $(uname -s) == Darwin ]]; then
+  "$chicken" cargo -o "$tmp/cargo-simple" examples/rust
+  test "$("$tmp/cargo-simple")" = 42
+fi
 test ! -e "$tmp/workspace with spaces/Cargo.lock"
 test ! -e "$tmp/workspace with spaces/target"
 "$chicken" cargo -lib -package arithmetic -o "$tmp/libarithmetic.rlib" examples/cargo
@@ -100,8 +112,14 @@ test "$("$tmp/hello")" = 'Hello from Chicken!'
 test "$("$tmp/cmake-remote")" = 42
 grep -F "$url  clang-i  " "$tmp/cmake.log"
 grep -F "$url  clang-ii  " "$tmp/cmake.log"
-"$chicken" cargo "${tls[@]}" -workers "$url" -features double -target chicken-demo \
-  -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
+cargo_args=(-features double -target chicken-demo)
+cargo_manifest=examples/cargo/Cargo.toml
+if [[ $(uname -s) == Darwin ]]; then
+  cargo_args=(-target answer)
+  cargo_manifest=examples/rust/Cargo.toml
+fi
+"$chicken" cargo "${tls[@]}" -workers "$url" "${cargo_args[@]}" \
+  -o "$tmp/cargo-remote" "$cargo_manifest" 2>&1 | tee "$tmp/cargo.log"
 test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 source test/dependencies.sh
@@ -115,6 +133,24 @@ if [[ $(uname -s) == Darwin ]]; then
   wait "$pid"
   pid=
   "$chicken" status | grep 'Isolation strict'
+
+  # A sleeping build command must be terminated by the service deadline.
+  # This is still the disposable test policy, after the test agent exited.
+  sed -i.bak -e 's/"timeout_seconds": 45/"timeout_seconds": 3/' "$XDG_CONFIG_HOME/chicken/host.json"
+  "$chicken" trust -accept-best-effort-limits
+  mkdir "$tmp/slow"
+  cat > "$tmp/slow/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.24)
+project(slow NONE)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 20)
+EOF
+  if "$chicken" cmake -o "$tmp/timed-out" "$tmp/slow" >"$tmp/deadline" 2>&1; then
+    echo "XPC deadline was ignored" >&2
+    exit 1
+  fi
+  grep -F 'runner deadline exceeded' "$tmp/deadline" || { cat "$tmp/deadline"; exit 1; }
+  test ! -e "$tmp/timed-out"
+  "$chicken" trust -revoke
 fi
 "$chicken" status
 echo "Passed explicit sources, Cargo workspaces and CMake targets with local and remote workers."

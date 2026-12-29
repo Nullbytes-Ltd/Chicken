@@ -1,0 +1,12 @@
+[package]
+name = "chicken-answer"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "math"
+path = "math.rs"
+
+[[bin]]
+name = "answer"
+path = "main.rs"
