@@ -30,7 +30,11 @@ func runProject(j job.Job) error {
 		if err := os.MkdirAll(filepath.Dir(f.Name), 0700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(f.Name, f.Data, 0600); err != nil {
+		mode := os.FileMode(0600)
+		if f.Executable {
+			mode = 0700
+		}
+		if err := os.WriteFile(f.Name, f.Data, mode); err != nil {
 			return err
 		}
 	}

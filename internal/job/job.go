@@ -28,8 +28,9 @@ const (
 )
 
 type File struct {
-	Name string `json:"name"`
-	Data []byte `json:"data"`
+	Name       string `json:"name"`
+	Data       []byte `json:"data"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 type Job struct {
@@ -92,9 +93,12 @@ func (j Job) Size() int {
 	return n
 }
 
-// Validate allows link jobs only on the initiating machine. No paths, argv,
-// environment variables or shell fragments are accepted from a caller.
+// Validate allows projects and links only on the initiating machine. All
+// distributed compiler options and source paths have narrow allowlists.
 func (j Job) Validate(local bool) error {
+	if j.Input.Executable {
+		return errors.New("invalid executable input")
+	}
 	if !j.IsUnit() && (len(j.Flags) > 0 || j.CrateName != "" || j.Edition != "") {
 		return errors.New("unexpected compiler options")
 	}
@@ -106,6 +110,11 @@ func (j Job) Validate(local bool) error {
 	}
 	if len(j.Files) > MaxFiles {
 		return errors.New("too many files")
+	}
+	for _, f := range j.Files {
+		if f.Executable {
+			return errors.New("executable files are restricted to local projects")
+		}
 	}
 	if j.IsUnit() {
 		return j.validateUnit()

@@ -8,19 +8,34 @@ Chicken distributes C, C++ and Rust compilation across spare Linux machines. The
 
 ## Build locally
 
-Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. The compiler image supplies Clang, the C and C++ libraries, and rustc.
+Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. The image includes Clang, rustc, Cargo, CMake and Ninja. **Upgrading from the first prototype?** Rebuild the image, distribute the same image to every worker and restart the agents.
 
 ```sh
 git clone https://github.com/Nullbytes-Ltd/Chicken.git
 cd Chicken
 make build image
 bin/chicken init
-bin/chicken build -o answer examples/c/main.c examples/c/sum.c examples/c/sum.h
+bin/chicken build -o answer examples/cmake
 ./answer
 bin/chicken status
 ```
 
-The checked-in example prints `42`. Run `init` once per host account. A local build needs no listening agent. Chicken never runs the executable it produces.
+The checked-in example prints `42`. Run `init` once per host account. A local build needs no listening agent. Chicken exports the selected artifact without launching it. Build scripts and configuration probes can run inside the project sandbox.
+
+## Build an existing project
+
+Run `chicken build` in a directory with `Cargo.toml` or `CMakeLists.txt`, or pass the directory or manifest. With no `-o`, the result is written to `a.out` in the caller's directory. Use `chicken cargo` or `chicken cmake` when both manifests are present.
+
+```sh
+bin/chicken build -o rust-app examples/cargo
+bin/chicken cargo -release -features double -target chicken-demo -o rust-answer examples/cargo
+bin/chicken cargo -package arithmetic -lib -o libarithmetic.rlib examples/cargo
+bin/chicken cmake -D DEMO_VALUE=21 -target demo -o cpp-answer examples/cmake
+```
+
+Chicken uses [Cargo's artifact messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages) and the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html) to locate the output. Select a binary or library when there are multiple choices. The project is built offline in an isolated copy. Include path dependencies and vendored sources in the project root. See the [project guide](docs/projects.md) for workspace selection, dependency setup, remote dispatch and limits.
+
+## Build individual files
 
 ```sh
 bin/chicken build -o cpp-answer examples/cpp/main.cpp examples/cpp/answer.cpp
@@ -57,7 +72,7 @@ flowchart LR
 
 One Go goroutine manages each listed worker, with up to 16 concurrent lanes. Assignment follows the input order in round-robin fashion. A fresh container handles each compiler or linker invocation. This keeps scheduling lightweight while isolating work, at the cost of startup time for small jobs.
 
-## Supported inputs
+## Explicit file conventions
 
 | Language | Distributed work | Final operation on the initiator |
 | --- | --- | --- |
@@ -67,7 +82,7 @@ One Go goroutine manages each listed worker, with up to 16 concurrent lanes. Ass
 
 List files explicitly. Inputs use unique, flat basenames. Supply shared `.h`, `.hh`, `.hpp` or `.hxx` files on the command line. Rust filenames must start with an ASCII letter and use only letters, digits and underscores before `.rs`.
 
-This version targets native Linux executables. It does not import Cargo manifests, build scripts, procedural macros, nested source trees or CMake projects. Rust library inputs cannot depend on one another. All participants must share the same compiler image and architecture.
+These flat-file rules apply only when listing individual sources. Use project mode for dependency graphs, nested source trees, generated headers and build scripts. All participants must share the same compiler image and architecture.
 
 ## Host policy
 
@@ -83,3 +98,7 @@ make smoke
 ```
 
 `make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl and an available loopback port 7443. It builds the image, launches a temporary authenticated agent and runs the trusted examples. The [Linux workflow](.github/workflows/test.yml) also checks rejection of an incorrectly applied CPU quota.
+
+## License
+
+[MIT](LICENSE) © 2026 Nullbytes-Ltd.

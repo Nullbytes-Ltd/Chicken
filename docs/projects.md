@@ -1,0 +1,76 @@
+# Building existing projects
+
+Chicken runs the project's own build system in a disposable Linux sandbox on the initiating machine. It copies in a snapshot, lets Cargo or CMake determine the dependency graph and exports one selected artifact. Your checkout, host compiler settings and build caches stay separate.
+
+After [setting up Chicken](../README.md#build-locally), add its `bin` directory to your PATH or use the absolute path to the executable. Rebuild and redistribute the compiler image when upgrading from a version that predates project support.
+
+## Start with the directory
+
+Run these commands from the directory containing the manifest.
+
+```sh
+chicken build
+chicken build -release -o ./app
+```
+
+You can also pass a directory, `Cargo.toml` or `CMakeLists.txt` from elsewhere. Put flags before the path. When both manifests exist, select `chicken cargo` or `chicken cmake`. Explicit source lists still use the original file compiler.
+
+`-o` defaults to `a.out`, relative to the caller. Choose an existing output directory. Chicken prefers one executable, then a library if there is no executable. An ambiguous selection reports the available names. A failed operation leaves previous output intact. Static archives and Rust libraries are exported without executable permissions.
+
+## Cargo
+
+```sh
+chicken build -o app ./rust-project
+chicken cargo -package cli -target my-tool -release -o my-tool ./workspace
+chicken cargo -features json,logging -o app ./rust-project/Cargo.toml
+chicken cargo -package arithmetic -lib -o libarithmetic.rlib ./workspace
+```
+
+- `-package` selects a workspace package. `-target` selects a binary by its Cargo name. Use `-lib` to build a library instead. `-features` accepts a comma-separated list. `-release` selects the release profile.
+- Point Chicken at the workspace root so all workspace members and path dependencies are in the snapshot. Cargo handles nested modules, build scripts and procedural macros. A lockfile present in the tree is copied. Changes Cargo makes to its copy do not affect your checkout.
+- The sandbox has a fresh Cargo home and uses `cargo build --offline`. For registry or Git dependencies, prepare a [vendored source tree](https://doc.rust-lang.org/cargo/commands/cargo-vendor.html) in the project on a trusted machine. Run `cargo vendor --locked vendor` with an existing lockfile and merge the source configuration it prints into `.cargo/config.toml`. Keep the vendor path relative to the project. Exclude credentials from this file.
+- Cargo reports outputs through its [JSON artifact messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages). Chicken ignores build-script executables and dependency-only outputs. Rust libraries require matching toolchains when consumed.
+
+## CMake
+
+```sh
+chicken build -o app ./cpp-project
+chicken cmake -target gui -release -D BUILD_TESTING=OFF -o gui ./cpp-project
+chicken cmake -target math -o libmath.a ./cpp-project/CMakeLists.txt
+```
+
+Chicken configures an out-of-source Ninja build using Clang and Clang++. The default configuration is Debug. Use `-release` for Release and repeat `-D NAME=value` for project cache variables. Select the logical target name with `-target`, even when the file is renamed with `OUTPUT_NAME`. Chicken reads the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html) and builds the selected target with its dependencies.
+
+Include required sources and generated-file templates. Network downloads are disabled. Supply dependencies locally or install development packages in a reviewed compiler image shared by every host. The exported artifact does not bundle runtime libraries, assets or an install tree.
+
+## Remote compilation
+
+Configure [matching images and mutual TLS identities](hosts.md#connect-a-worker) first. From the Chicken checkout, these examples compile the included projects.
+
+```sh
+chicken cargo -workers https://worker.team.example:7443 \
+  -ca ca.pem -cert builder.pem -key builder.key \
+  -features double -o rust-answer examples/cargo
+
+chicken cmake -workers local,https://worker.team.example:7443 \
+  -ca ca.pem -cert builder.pem -key builder.key \
+  -target demo -o cpp-answer examples/cmake
+```
+
+The build system runs inside one local pool slot. Each listed worker provides one scheduling lane, up to 16. The project sandbox receives access to a temporary compiler socket. The host checks requests and uses its own credentials to forward them to only the selected agents.
+
+| Stage | Initiating sandbox | Eligible remote work |
+| --- | --- | --- |
+| Cargo | Resolves dependencies, runs scripts and macros, creates metadata, builds binaries and links | Code generation for self-contained Rust libraries. The [rustc wrapper](https://doc.rust-lang.org/cargo/reference/environment-variables.html) reads dep-info to collect the required Rust modules. |
+| CMake | Configures targets, generates files, preprocesses with project flags, archives and links | The [compiler launcher](https://cmake.org/cmake/help/latest/prop_tgt/LANG_COMPILER_LAUNCHER.html) sends preprocessed C and C++ units and validated code-generation flags. |
+
+Jobs that require unsupported flags, excessive input, external Rust crates via `--extern`, environment-dependent Rust inputs or non-Rust include files stay local. A binary-only Cargo package may do all its work locally. The CLI reports remote operations and charges separately. Agent errors fail the build without silently resubmitting to another machine.
+
+The local pool bills the whole project as one operation, including time waiting for remote replies. Each remote compile also uses its own host's credits. For a loopback test, the local agent needs an additional free slot. The [host policy](hosts.md#allocate-capacity) sets the timeout for the **whole** local project, 45 seconds by default.
+
+## Snapshot and trust boundaries
+
+- Build only trusted projects. A build script or custom command can read the entire snapshot and, with remote dispatch enabled, submit compiler requests to the selected workers. Review the [security model](../SECURITY.md).
+- The snapshot is limited to 24 MiB across 8,192 regular files. Paths are relative to the project root. Included symlinks and special files are rejected. Preserve executable permissions on any scripts needed during configuration.
+- Top-level `target` and `build` directories, common build products, CMake scratch directories, hidden files and directories, common certificate and key extensions, and the specified TLS files are excluded. The Cargo configuration and vendor checksum files are exceptions to the hidden-file filter. Chicken does not interpret `.gitignore`. Use a clean checkout without credentials or unrelated private data.
+- The project has a 384 MiB executable scratch filesystem inside the worker RAM limit. Each distributed unit is limited to 2 MiB of input and an 8 MiB result. The selected output must fit in 32 MiB. Clean builds use a fresh sandbox every time.

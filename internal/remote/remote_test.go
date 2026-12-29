@@ -49,6 +49,34 @@ func TestRemoteAdmission(t *testing.T) {
 	}
 }
 
+func TestProjectRelayBoundary(t *testing.T) {
+	calls := 0
+	h := relayHandler(func(context.Context, job.Job) job.Result { calls++; return job.Result{Data: []byte("object")} })
+	post := func(j job.Job) int {
+		b, err := json.Marshal(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/compile", bytes.NewReader(b))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	unit := job.Job{Kind: job.PreC, Input: job.File{Name: "unit.i", Data: []byte("int i;")}}
+	if post(unit) != http.StatusOK {
+		t.Fatal("valid unit rejected")
+	}
+	unit.Flags = []string{"-fplugin=test"}
+	for _, bad := range []job.Job{unit, {Kind: job.CMake, Project: &job.Options{Jobs: 1}, Files: []job.File{{Name: "CMakeLists.txt"}}}, {Kind: job.Link, Files: []job.File{{Name: "unit0.o"}}}} {
+		if post(bad) != http.StatusBadRequest {
+			t.Fatal("invalid job reached relay")
+		}
+	}
+	if calls != 1 {
+		t.Fatal("unexpected dispatch")
+	}
+}
+
 func TestNoPlaintextFallback(t *testing.T) {
 	for _, s := range []string{"http://test", "https://host/path", "https://user:password@host", "https://host"} {
 		if _, err := Client(s, Identity{}, "abc"); err == nil {

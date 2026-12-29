@@ -50,7 +50,7 @@ func Dispatch(workers []Worker, log io.Writer) (remote.Runner, func()) {
 		mu.Lock()
 		defer mu.Unlock()
 		if jobs == 0 {
-			fmt.Fprintln(log, "no eligible units dispatched remotely, project used the initiating sandbox")
+			fmt.Fprintln(log, "no remote units dispatched, project used the initiating sandbox")
 			return
 		}
 		fmt.Fprintf(log, "remote  %d operations  %d credits\n", jobs, credits)

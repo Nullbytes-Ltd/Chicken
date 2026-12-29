@@ -22,8 +22,8 @@ var (
 	crateName   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 )
 
-func ClangOption(arg string) bool { return clangOption.MatchString(arg) }
-func RustOption(arg string) bool  { return rustOption.MatchString(arg) }
+func ClangOption(arg string) bool { return len(arg) <= 256 && clangOption.MatchString(arg) }
+func RustOption(arg string) bool  { return len(arg) <= 256 && rustOption.MatchString(arg) }
 func (j Job) IsUnit() bool        { return j.Kind == PreC || j.Kind == PreCPP || j.Kind == CargoLib }
 
 func (j Job) validateUnit() error {

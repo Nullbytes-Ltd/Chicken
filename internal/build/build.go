@@ -3,6 +3,7 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -214,7 +215,7 @@ func Save(ctx context.Context, output string, data []byte) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
+	if _, err = f.Write(data); err == nil && !bytes.HasPrefix(data, []byte("!<arch>\n")) {
 		err = f.Chmod(0700)
 	}
 	closeErr := f.Close()

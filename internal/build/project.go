@@ -85,8 +85,11 @@ func skipPath(name string, isDir bool) bool {
 		if strings.HasPrefix(base, "cmake-build-") {
 			return true
 		}
+		if name == "build" || name == "target" {
+			return true
+		}
 		switch base {
-		case "build", "target", "CMakeFiles", "node_modules", "__pycache__":
+		case "CMakeFiles", "node_modules", "__pycache__":
 			return true
 		}
 	}
@@ -125,15 +128,18 @@ func Snapshot(kind, root, out string, options job.Options, exclude ...string) (j
 				return j, errors.New("output would replace a credential")
 			}
 		}
-		// Only previously produced binaries may be replaced. In particular,
+		// Only binaries and empty files may be replaced. In particular,
 		// never destroy a manifest or source file via a mistaken -o.
 		f, err := os.Open(out)
 		if err != nil {
 			return j, err
 		}
 		var magic [8]byte
-		n, _ := f.Read(magic[:])
+		n, readErr := f.Read(magic[:])
 		f.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return j, readErr
+		}
 		if n != 0 && !bytes.HasPrefix(magic[:], []byte("\x7fELF")) && string(magic[:]) != "!<arch>\n" {
 			return j, errors.New("refusing to overwrite a non-binary project output")
 		}
@@ -188,7 +194,7 @@ func Snapshot(kind, root, out string, options job.Options, exclude ...string) (j
 			return err
 		}
 		remaining -= len(data)
-		j.Files = append(j.Files, job.File{Name: name, Data: data})
+		j.Files = append(j.Files, job.File{Name: name, Data: data, Executable: info.Mode()&0111 != 0})
 		return nil
 	})
 	if err != nil {

@@ -22,11 +22,21 @@ sed -i -e 's/"allow_busy": false/"allow_busy": true/' \
 test "$("$tmp/c")" = 42
 
 # Project discovery, nested modules, a build script and a generated header.
-(cd examples/cargo && "$chicken" build -o "$tmp/cargo-local")
+mkdir "$tmp/workspace with spaces"
+cp -R examples/cargo/{Cargo.toml,arithmetic,build.rs,src} "$tmp/workspace with spaces/"
+(cd "$tmp/workspace with spaces" && "$chicken" build -o "$tmp/cargo-local")
 test "$("$tmp/cargo-local")" = 21
+test ! -e "$tmp/workspace with spaces/Cargo.lock"
+test ! -e "$tmp/workspace with spaces/target"
 "$chicken" cargo -lib -package arithmetic -o "$tmp/libarithmetic.rlib" examples/cargo
 test "$(head -c 7 "$tmp/libarithmetic.rlib")" = '!<arch>'
 "$chicken" build -D DEMO_VALUE=12 -o "$tmp/cmake-local" examples/cmake/CMakeLists.txt
+test "$("$tmp/cmake-local")" = 24
+if "$chicken" cmake -target missing -o "$tmp/cmake-local" examples/cmake >"$tmp/failure.log" 2>&1; then
+  echo "Nonexistent CMake target unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -F "no matching executable or library" "$tmp/failure.log"
 test "$("$tmp/cmake-local")" = 24
 "$chicken" cmake -target arithmetic -o "$tmp/libarithmetic.a" examples/cmake
 test "$(head -c 7 "$tmp/libarithmetic.a")" = '!<arch>'

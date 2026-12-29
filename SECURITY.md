@@ -11,9 +11,15 @@ Chicken is an early prototype for a trusted development team on a private networ
 
 ## Implemented controls
 
-The only remote endpoint is `POST /v1/compile` over TLS 1.3 with verified client certificates. The client verifies the server identity and refuses redirects. The agent validates operation, names and sizes, bounds concurrent requests and never accepts a shell, argv, mount list, image selection or policy change from a builder.
+The only remote endpoint is `POST /v1/compile` over TLS 1.3 with verified client certificates. The client verifies the server identity and refuses redirects. The agent validates operations, source paths, sizes and an allowlist of compiler options. It bounds concurrent requests and rejects whole project jobs, links, general command lines, mount lists, image selection and policy changes from builders.
 
 Each invocation runs as UID/GID 65534 inside rootless Podman. The worker verifies its effective and permitted capabilities are empty, no-new-privileges is on and a seccomp filter is active. Chicken disables container networking and HTTP proxy forwarding, uses a read-only root filesystem and supplies a bounded temporary filesystem. Chicken supplies input via stdin and receives the artifact via stdout. It requests no host workspace bind mounts. The linker runs under the same limits on the initiating machine. The host never extracts an archive supplied by a worker.
+
+## Project builds
+
+Review the project and its dependencies before building. Cargo build scripts, procedural macros, CMake configuration, custom commands and compiler probes can execute arbitrary code in the initiating sandbox. This mode adds an executable, memory-backed `/build` directory. Only the initiator creates it. A snapshot of the tree is copied there, including files that Git may ignore. Keep credentials and unrelated data outside the tree. The [project guide](docs/projects.md) lists exclusions.
+
+When remote workers are requested, the initiator mounts a temporary directory containing only a Unix compiler socket, read-only. There is no container runtime socket or TLS key in that directory. The relay accepts bounded compiler units for the selected workers. A project can submit data it can read to those workers and consume pool credits. Trust all project code and recipients before enabling remote dispatch.
 
 The [host guide](docs/hosts.md) describes the scope of resource accounting. CPU and memory pressure checks are sampled. Disk I/O, network bandwidth, thermal impact and the agent's own overhead have no hard per-pool cap. Use a separate machine or VM if these risks are unacceptable.
 
