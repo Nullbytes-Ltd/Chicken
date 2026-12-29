@@ -1,6 +1,6 @@
 # Native Windows hosts
 
-Chicken runs the CLI, agent, compilers and linker as native Windows processes. Use a standard, non-elevated x64 account on a private network. The packaged SDK targets x86-64 Windows. macOS and mixed Windows/Linux worker pools are outside this release.
+Chicken runs the CLI, agent, compilers and linker as native Windows processes. Use a standard, non-elevated x64 account on a private network. The packaged SDK targets x86-64 Windows. Use a separate pool for [macOS](macos.md) or Linux targets.
 
 ## Install
 

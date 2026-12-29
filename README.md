@@ -1,12 +1,25 @@
 # Chicken
 
-[![Linux build and sandbox tests](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml/badge.svg)](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml)
+[![Native build and sandbox tests](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml/badge.svg)](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml)
 
-Chicken distributes C, C++ and Rust compilation across spare Linux or Windows machines. The computer that starts a build collects the objects or Rust libraries and links the executable in a local sandbox.
+Chicken distributes C, C++ and Rust compilation across spare Linux, Windows and macOS machines. The computer that starts a build collects the objects or Rust libraries and links the executable in a local sandbox.
 
 **Early prototype for trusted teams.** Use a private network and dedicated, unprivileged accounts. Read the [security model](SECURITY.md) before sharing capacity or running a distributed build.
 
 ## Build locally
+
+### macOS
+
+Use a non-root account with Go, Xcode or Command Line Tools, Rust, Cargo, CMake, Ninja, Make and Python 3. Build the native CLI and signed XPC service together.
+
+```sh
+make macos
+bin/chicken init
+bin/chicken status
+bin/chicken capabilities
+```
+
+**Strict stays on by default.** Native macOS can sample process-group resource use but cannot enforce all Strict ceilings. Builds and agent startup remain disabled until the local owner explicitly approves Trusted mode. Read the [macOS guide](docs/macos.md#owner-approval-and-revocation) for the limits, approval command and revocation procedure.
 
 ### Windows x64
 
@@ -66,7 +79,7 @@ bin/chicken cargo -platform linux-arm64 -o demo-arm64 examples/cargo
 bin/chicken cmake -platform linux-arm64 -target demo -o demo-cpp examples/cmake
 ```
 
-`-platform` selects the output platform. `-target` selects a project binary or CMake target. See the [platform guide](docs/platforms.md) for Linux, Windows and WebAssembly profiles, host requirements and how to add a custom SDK.
+`-platform` selects the output platform. `-target` selects a project binary or CMake target. See the [platform guide](docs/platforms.md) for Linux, Windows, macOS and WebAssembly profiles, host requirements and how to add a custom SDK.
 
 ## Build individual files
 
@@ -78,7 +91,7 @@ bin/chicken build -o hello examples/rust/hello.rs
 
 ## Share work
 
-Run one `chicken agent` on each machine that offers capacity. Each agent owns its admission decisions, resource limits and credits. Prepare matching toolchains and mutual TLS identities using the [host guide](docs/hosts.md). Both sides require Strict mode. Upgrade the initiator and every agent together. Older peers cannot complete capability negotiation.
+Run one `chicken agent` on each machine that offers capacity. Each agent owns its admission decisions, resource limits and credits. Prepare matching toolchains and mutual TLS identities using the [host guide](docs/hosts.md). Strict initiators reject Trusted workers before sending source. Native Mac workers and initiators each require local owner approval. Upgrade the initiator and every agent together. Older peers cannot complete capability negotiation.
 
 ```sh
 # On the contributing machine, bind to its private network address.
@@ -115,7 +128,7 @@ One Go goroutine manages each listed worker, with up to 16 concurrent lanes. Ass
 
 List files explicitly. Inputs use unique, flat basenames. Supply shared `.h`, `.hh`, `.hpp` or `.hxx` files on the command line. Rust filenames must start with an ASCII letter and use only letters, digits and underscores before `.rs`.
 
-These flat-file rules apply only when listing individual sources. Use project mode for dependency graphs, nested source trees, generated headers and build scripts. Each build requires matching toolchain IDs. Windows and Linux execution pools are separate.
+These flat-file rules apply only when listing individual sources. Use project mode for dependency graphs, nested source trees, generated headers and build scripts. Each build requires matching toolchain IDs. Linux, Windows and macOS require separate execution pools.
 
 ## Host policy
 
@@ -130,7 +143,7 @@ make test
 make smoke
 ```
 
-`make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl, an available loopback port 7443 and initiator access to crates.io and GitHub. It builds the image, launches a temporary authenticated agent and tests the examples and cache. The [Linux workflow](.github/workflows/test.yml) also checks rejection of an incorrectly applied CPU quota and inspects cross-compiled binaries without running them.
+`make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl, an available loopback port 7443 and initiator access to crates.io and GitHub. It builds the image, launches a temporary authenticated agent and tests the examples and cache. The [CI workflow](.github/workflows/test.yml) exercises the signed macOS sandbox and Windows Job Objects. Its Linux job also checks rejection of an incorrectly applied CPU quota and inspects cross-compiled binaries without running them.
 
 ## License
 

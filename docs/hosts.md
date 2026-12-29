@@ -2,7 +2,7 @@
 
 ## Prepare the account
 
-Use the [Windows host guide](windows.md) for native Windows installation. The mutual TLS requirements and credit accounting apply to both operating systems. The Podman and cgroup instructions apply to Linux.
+Use the [Windows guide](windows.md) or [macOS guide](macos.md) for native installation and OS-specific limits. The mutual TLS requirements and credit accounting apply to all three operating systems. The Podman and cgroup instructions apply to Linux.
 
 Use a dedicated non-root Linux account without sudo, a privileged container socket, or access to personal files. Configure rootless Podman and subordinate UID/GID mappings for that account. The host needs cgroup v2 with CPU, memory, swap and PID controls available to the rootless runtime. Verify the setup as that user.
 
@@ -57,7 +57,7 @@ A worker URL denotes one concurrent compilation lane. You can list several hosts
 
 ## Allocate capacity
 
-The account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/chicken`. Keep this directory private and on a local filesystem. The CLI and agent must use the same account and configuration directory to share one pool. Stop the agent and wait for builds to finish before changing `host.json`, then restart it. The default configuration is below.
+On Linux the account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/chicken`. Keep this directory private and on a local filesystem. The CLI and agent must use the same account and configuration directory to share one pool. Stop the agent and wait for builds to finish before changing `host.json`, then restart it. The default configuration is below.
 
 ```json
 {
@@ -73,7 +73,7 @@ The account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/c
 
 | Control | Behavior |
 | --- | --- |
-| `mode` | Defaults to `strict` when absent. Weaker and unknown modes are rejected. |
+| `mode` | Defaults to `strict` when absent. Editing the file cannot enable Trusted mode. Only a separate [macOS owner approval](macos.md#owner-approval-and-revocation) can do so. |
 | `slots` | 1–8 concurrent jobs. Slot locks coordinate the local CLI and agent across processes. |
 | `cpu_millis` | Total CPU bandwidth, 100–8000 millicores with at least 100 per slot. 1000 means one core. |
 | `memory_mib` | Total runner RAM, up to 16,384 MiB with at least 256 MiB per slot. Each slot also allows up to 16 MiB of swap. |
@@ -81,7 +81,7 @@ The account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/c
 | `credits` | Cumulative pool spending ceiling. Raise the ceiling to grant more capacity. |
 | `allow_busy` | Only a local owner can turn off the pressure checks. Slot, credit and container limits remain enforced. |
 
-CPU and RAM are divided equally across slots, rounding down. Two slots with `cpu_millis` set to 1000 and `memory_mib` set to 1536 give each compiler 500 millicores and 768 MiB. Each container has a limit of 64 tasks and a 128 MiB scratch filesystem backed by memory.
+The table describes Linux enforcement. See [Windows Job Objects](windows.md#isolation-and-limits) and [macOS Trusted sampling](macos.md#isolation-and-limits) for differences. CPU and RAM are divided equally across slots, rounding down. Two slots with `cpu_millis` set to 1000 and `memory_mib` set to 1536 give each compiler 500 millicores and 768 MiB. Each container has a limit of 64 tasks and a 128 MiB scratch filesystem backed by memory.
 
 With `allow_busy` disabled, Chicken samples Linux CPU counters over 250 ms. At least 35% of CPU time must be idle and the estimated free CPU capacity must cover the configured pool. Available memory must cover the pool plus 1 GiB. While running, the 35% idle and memory tests repeat once a second. I/O wait counts as busy. Lost measurements or pressure cancel work. Compiler processes use nice level 19 and low CPU shares.
 

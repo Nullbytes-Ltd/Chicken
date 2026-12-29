@@ -69,6 +69,9 @@ for directory in (rust, sdk, cc.resolve().parent.parent, cmake.parent.parent):
 paths.add(str(ninja))
 write(root / "sandbox.plist", {
     "com.apple.security.app-sandbox": True,
+    # Cargo runs freshly linked build scripts and CMake runs toolchain probes
+    # inside the service container. Grant no user-selected file access.
+    "com.apple.security.files.user-selected.executable": True,
     "com.apple.security.temporary-exception.files.absolute-path.read-only": sorted(paths),
 })
 write(root / "inherit.plist", {
