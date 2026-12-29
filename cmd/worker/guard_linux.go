@@ -32,8 +32,15 @@ func limits(name string, count int) ([]int64, error) {
 // Verify what the kernel actually applied before reading untrusted source.
 // A runtime warning about unavailable controllers must never be enough.
 func checkSandbox() error {
-	if os.Geteuid() != 65534 || len(os.Args) != 3 {
+	if os.Geteuid() != 65534 || os.Getegid() != 65534 || len(os.Args) != 3 {
 		return errors.New("expected an isolated Chicken worker")
+	}
+	status, err := os.ReadFile("/proc/thread-self/status")
+	if err != nil {
+		return err
+	}
+	if err = checkPrivileges(string(status)); err != nil {
+		return err
 	}
 	cpu, e1 := strconv.ParseInt(os.Args[1], 10, 32)
 	mem, e2 := strconv.ParseInt(os.Args[2], 10, 32)
@@ -57,4 +64,23 @@ func checkSandbox() error {
 		}
 	}
 	return syscall.Setpriority(syscall.PRIO_PROCESS, 0, 19)
+}
+
+func checkPrivileges(status string) error {
+	required := map[string]string{
+		"CapEff:":     "0000000000000000",
+		"CapPrm:":     "0000000000000000",
+		"NoNewPrivs:": "1",
+		"Seccomp:":    "2",
+	}
+	for _, line := range strings.Split(status, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && required[f[0]] == f[1] {
+			delete(required, f[0])
+		}
+	}
+	if len(required) != 0 {
+		return errors.New("worker requires dropped capabilities, no-new-privileges and a seccomp filter")
+	}
+	return nil
 }

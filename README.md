@@ -1,0 +1,85 @@
+# Chicken
+
+[![Linux build and sandbox tests](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml/badge.svg)](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml)
+
+Chicken distributes C, C++ and Rust compilation across spare Linux machines. The computer that starts a build collects the objects or Rust libraries and links the executable in a local sandbox.
+
+**Early prototype for trusted teams.** Use a private network and dedicated, unprivileged accounts. Read the [security model](SECURITY.md) before sharing capacity or running a distributed build.
+
+## Build locally
+
+Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. The compiler image supplies Clang, the C and C++ libraries, and rustc.
+
+```sh
+git clone https://github.com/Nullbytes-Ltd/Chicken.git
+cd Chicken
+make build image
+bin/chicken init
+bin/chicken build -o answer examples/c/main.c examples/c/sum.c examples/c/sum.h
+./answer
+bin/chicken status
+```
+
+The checked-in example prints `42`. Run `init` once per host account. A local build needs no listening agent. Chicken never runs the executable it produces.
+
+```sh
+bin/chicken build -o cpp-answer examples/cpp/main.cpp examples/cpp/answer.cpp
+bin/chicken build -o rust-answer examples/rust/main.rs examples/rust/math.rs
+bin/chicken build -o hello examples/rust/hello.rs
+```
+
+## Share work
+
+Run one `chicken agent` on each machine that offers capacity. Each agent owns its admission decisions, resource limits and credits. Prepare a matching image and mutual TLS identities using the [host guide](docs/hosts.md).
+
+```sh
+# On the contributing machine, bind to its private network address.
+bin/chicken agent -listen 10.0.0.8:7443 -ca ca.pem -cert worker.pem -key worker.key
+
+# On the initiator, compile one translation unit here and one on the agent.
+bin/chicken build -workers local,https://worker.team.example:7443 \
+  -ca ca.pem -cert builder.pem -key builder.key \
+  -o answer examples/c/main.c examples/c/sum.c examples/c/sum.h
+```
+
+Use just `-workers https://worker.team.example:7443` to send all eligible compilation to the agent. The final link still runs on your machine.
+
+```mermaid
+flowchart LR
+    A["Initiator · plan build"] --> B["Local pool"]
+    A -->|mutual TLS| C["Remote agent"]
+    B --> D["Isolated compiler"]
+    C --> E["Isolated compiler"]
+    D -->|object or rlib| F["Initiator · isolated link"]
+    E -->|object or rlib| F
+    F --> G["Executable"]
+```
+
+One Go goroutine manages each listed worker, with up to 16 concurrent lanes. Assignment follows the input order in round-robin fashion. A fresh container handles each compiler or linker invocation. This keeps scheduling lightweight while isolating work, at the cost of startup time for small jobs.
+
+## Supported inputs
+
+| Language | Distributed work | Final operation on the initiator |
+| --- | --- | --- |
+| C17 and C++20 | Clang compiles each `.c`, `.cc`, `.cpp` or `.cxx` file with the listed headers. | Clang++ links the returned objects in input order. |
+| Rust 2021, multiple files | Each file after the first is an independent library crate. Its stem becomes the crate name. | rustc compiles the first file with `--extern` for each returned `.rlib` and links the program. |
+| Rust 2021, one file | The worker wraps an ordinary `fn main()` as a library entry point. | rustc links a small startup crate against that library. |
+
+List files explicitly. Inputs use unique, flat basenames. Supply shared `.h`, `.hh`, `.hpp` or `.hxx` files on the command line. Rust filenames must start with an ASCII letter and use only letters, digits and underscores before `.rs`.
+
+This version targets native Linux executables. It does not import Cargo manifests, build scripts, procedural macros, nested source trees or CMake projects. Rust library inputs cannot depend on one another. All participants must share the same compiler image and architecture.
+
+## Host policy
+
+The default pool allows one runner, half a CPU core, 768 MiB of memory, 45 seconds per operation and 10,000 credits. Chicken checks spare CPU and memory before starting and while running. Under pressure it refuses or cancels work. Only the host owner can opt into busy operation through the local policy. The resource caps still apply.
+
+Each compile and link reserves credits before execution and settles according to input size, allocated resources and elapsed time. The [host guide](docs/hosts.md#operational-cost) explains the formula and what happens after a failure.
+
+## Verify
+
+```sh
+make test
+make smoke
+```
+
+`make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl and an available loopback port 7443. It builds the image, launches a temporary authenticated agent and runs the trusted examples. The [Linux workflow](.github/workflows/test.yml) also checks rejection of an incorrectly applied CPU quota.

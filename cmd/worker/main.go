@@ -7,12 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
 func main() {
+	// Linux nice values are per thread. Start the compiler on the same
+	// thread that lowered its scheduling priority in checkSandbox.
+	runtime.LockOSThread()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
