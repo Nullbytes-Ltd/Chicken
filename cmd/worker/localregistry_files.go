@@ -1,3 +1,5 @@
+//go:build darwin || windows
+
 package main
 
 import (
@@ -11,7 +13,7 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/deps"
 )
 
-// Windows LPAC also blocks a TCP loopback registry. Ask Cargo to resolve
+// App Sandbox and Windows LPAC block a TCP loopback registry. Ask Cargo to resolve
 // against a fresh local-registry directory. Only fetch a missing crate or
 // index entry named by Cargo, and let Cargo check versions and checksums.
 var missingIndex = regexp.MustCompile("no matching package named `([a-zA-Z0-9_-]+)` found")

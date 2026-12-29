@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
@@ -25,6 +26,23 @@ func planClang(args []string) (clangPlan, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case runtime.GOOS == "darwin" && arg == "-isysroot":
+			// Use the initiating SDK only for preprocessing. The matching
+			// worker gets its own absolute SDK path from the signed bundle.
+			if i+1 == len(args) || args[i+1] != os.Getenv("SDKROOT") {
+				return plan, false
+			}
+			plan.preprocess = append(plan.preprocess, arg)
+			i++
+			arg = args[i]
+		case runtime.GOOS == "darwin" && arg == "-arch":
+			arch := map[string]string{"amd64": "x86_64", "arm64": "arm64"}[runtime.GOARCH]
+			if i+1 == len(args) || args[i+1] != arch {
+				return plan, false
+			}
+			plan.preprocess = append(plan.preprocess, arg)
+			i++
+			arg = args[i]
 		case arg == "-c":
 			compile = true
 			continue

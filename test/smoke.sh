@@ -12,11 +12,28 @@ cleanup() {
 trap cleanup EXIT
 chicken="$PWD/bin/chicken"
 export XDG_CONFIG_HOME="$tmp/config"
+if [[ $(uname -s) == Darwin ]]; then
+  # Never approve the developer's real account profile in a test.
+  export HOME="$tmp/owner"
+  XDG_CONFIG_HOME="$HOME/Library/Application Support"
+fi
 "$chicken" init
 # CI explicitly permits a busy host. The worker must still check its limits.
-sed -i -e 's/"allow_busy": false/"allow_busy": true/' \
+sed -i.bak -e 's/"allow_busy": false/"allow_busy": true/' \
   -e 's/"slots": 1/"slots": 2/' -e 's/"cpu_millis": 500/"cpu_millis": 1000/' \
   -e 's/"memory_mib": 768/"memory_mib": 1536/' "$XDG_CONFIG_HOME/chicken/host.json"
+if [[ $(uname -s) == Darwin ]]; then
+  "$chicken" status | grep 'Isolation strict'
+  "$chicken" capabilities | tee "$tmp/offer"
+  grep -F '"backend": "macos-xpc"' "$tmp/offer"
+  grep -F '"cpu_cap": false' "$tmp/offer"
+  for command in build agent; do
+    if "$chicken" "$command" >"$tmp/refused" 2>&1; then exit 1; fi
+    grep -F 'explicit owner approval' "$tmp/refused" || { cat "$tmp/refused"; exit 1; }
+  done
+  "$chicken" trust -accept-best-effort-limits
+  "$chicken" status | grep 'Isolation trusted'
+fi
 
 "$chicken" build -o "$tmp/c" examples/c/main.c examples/c/sum.c examples/c/sum.h
 test "$("$tmp/c")" = 42
@@ -88,5 +105,16 @@ grep -F "$url  clang-ii  " "$tmp/cmake.log"
 test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 source test/dependencies.sh
+if [[ $(uname -s) == Darwin ]]; then
+  "$chicken" trust -revoke
+  for i in {1..50}; do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep .2
+  done
+  if kill -0 "$pid" 2>/dev/null; then echo 'Agent survived revocation' >&2; exit 1; fi
+  wait "$pid"
+  pid=
+  "$chicken" status | grep 'Isolation strict'
+fi
 "$chicken" status
 echo "Passed explicit sources, Cargo workspaces and CMake targets with local and remote workers."

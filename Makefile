@@ -1,9 +1,12 @@
 GO ?= go
 IMAGE := localhost/chicken:1
 
-.PHONY: build image test smoke platform platforms
+.PHONY: build image test smoke platform platforms macos
 build:
 	$(GO) build -trimpath -o bin/chicken ./cmd/chicken
+
+macos:
+	bash scripts/macos.sh
 
 image:
 	CGO_ENABLED=0 $(GO) build -trimpath -o sandbox/worker ./cmd/worker

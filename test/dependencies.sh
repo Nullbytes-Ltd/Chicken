@@ -44,7 +44,7 @@ for project in rust-deps cmake-deps; do
 done
 test ! -e "$tmp/rust-deps/Cargo.lock"
 # Verify the declared source hash is enforced even for a warm download.
-sed -i 's/GIT_REPOSITORY .*11.1.4)/URL https:\/\/github.com\/fmtlib\/fmt\/archive\/11.1.4.tar.gz URL_HASH SHA256=0000000000000000000000000000000000000000000000000000000000000000)/' "$tmp/cmake-deps/CMakeLists.txt"
+sed -i.bak 's/GIT_REPOSITORY .*11.1.4)/URL https:\/\/github.com\/fmtlib\/fmt\/archive\/11.1.4.tar.gz URL_HASH SHA256=0000000000000000000000000000000000000000000000000000000000000000)/' "$tmp/cmake-deps/CMakeLists.txt"
 if "$chicken" build -offline -o "$tmp/rejected" "$tmp/cmake-deps" > "$tmp/hash.log" 2>&1; then
   echo "accepted invalid CMake hash" >&2
   exit 1

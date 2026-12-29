@@ -1,0 +1,77 @@
+"""Generate the private bundle metadata and a pinned local SDK configuration."""
+import hashlib
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def write(path, data):
+    path.write_bytes(plistlib.dumps(data))
+
+
+def info(identity, name, kind):
+    return dict(CFBundleIdentifier=identity, CFBundleExecutable=name,
+                CFBundlePackageType=kind, CFBundleName=name, CFBundleVersion="1",
+                CFBundleShortVersionString="1.0", CFBundleInfoDictionaryVersion="6.0",
+                LSMinimumSystemVersion="13.0")
+
+
+root = Path(sys.argv[1])
+app = root / "Chicken.app" / "Contents"
+identity = "dev.nullbytes.Chicken.Runner"
+svc = app / "XPCServices" / (identity + ".xpc") / "Contents"
+write(app / "Info.plist", dict(info("dev.nullbytes.Chicken", "Broker", "APPL"), LSBackgroundOnly=True))
+write(svc / "Info.plist", dict(info(identity, "Runner", "XPC!"),
+                               XPCService=dict(ServiceType="Application", RunLoopType="dispatch_main")))
+
+# Resolve rustup shims and Homebrew symlinks before sealing the bundle.
+rust = Path(run("rustc", "--print", "sysroot")).resolve()
+cc = Path(run("xcrun", "--find", "clang"))
+sdk = Path(run("xcrun", "--sdk", "macosx", "--show-sdk-path")).resolve()
+cmake = Path(shutil.which("cmake")).resolve()
+ninja = Path(shutil.which("ninja")).resolve()
+tools = dict(CC=cc, CXX=cc.with_name("clang++"), CMAKE=cmake, NINJA=ninja,
+             RUSTC=rust / "bin/rustc", CARGO=rust / "bin/cargo")
+digest = hashlib.sha256()
+for key, path in tools.items():
+    if not path.is_file():
+        raise SystemExit(f"missing {key} at {path}")
+    with path.open("rb") as binary:
+        for chunk in iter(lambda: binary.read(1 << 20), b""):
+            digest.update(chunk)
+for command in (["uname", "-m"], ["sw_vers", "-productVersion"],
+                ["xcrun", "--sdk", "macosx", "--show-sdk-build-version"],
+                [tools["RUSTC"], "-vV"], [cc, "--version"]):
+    digest.update(run(*command).encode())
+for path in ("macos/Runner.m", "macos/Broker.m", "sandbox/provider.cmake",
+             svc / "MacOS/worker", svc / "MacOS/launcher"):
+    digest.update(Path(path).read_bytes())
+(app / "Resources/toolchain.sha256").write_text(digest.hexdigest() + "\n")
+
+tools["PATH"] = ":".join(dict.fromkeys([str(p.parent) for p in tools.values()] + ["/usr/bin", "/bin"]))
+tools["SDKROOT"] = sdk
+write(svc / "Resources/Tools.plist", {k: str(v) for k, v in tools.items()})
+
+# Read-only exceptions cover only installed toolchains and SDKs. Reject generic
+# install prefixes, which would expose unrelated user files to build scripts.
+paths = set()
+for directory in (rust, sdk, cc.resolve().parent.parent, cmake.parent.parent):
+    directory = directory.resolve()
+    if directory in (Path.home(), Path("/usr/local"), Path("/opt/homebrew")) or len(directory.parts) < 4:
+        raise SystemExit(f"install tools in dedicated toolchain directories: {directory}")
+    paths.add(str(directory) + "/")
+paths.add(str(ninja))
+write(root / "sandbox.plist", {
+    "com.apple.security.app-sandbox": True,
+    "com.apple.security.temporary-exception.files.absolute-path.read-only": sorted(paths),
+})
+write(root / "inherit.plist", {
+    "com.apple.security.app-sandbox": True,
+    "com.apple.security.inherit": True,
+})

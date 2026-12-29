@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build the CLI together with its private XPC broker, signing inside-out.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(uname -s) == Darwin && $(id -u) != 0 ]] || { echo "Use a non-root macOS account" >&2; exit 1; }
+for tool in go python3 rustc cargo cmake ninja codesign xcrun; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+done
+mkdir -p bin
+tmp=$(mktemp -d "$PWD/bin/mac.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+app="$tmp/Chicken.app"
+svc="$app/Contents/XPCServices/dev.nullbytes.Chicken.Runner.xpc"
+bin="$svc/Contents/MacOS"
+mkdir -p "$bin" "$svc/Contents/Resources" "$app/Contents/"{MacOS,Resources}
+export MACOSX_DEPLOYMENT_TARGET=13.0
+CGO_ENABLED=1 go build -trimpath -o "$tmp/chicken" ./cmd/chicken
+CGO_ENABLED=0 go build -trimpath -o "$bin/worker" ./cmd/worker
+CGO_ENABLED=0 go build -trimpath -o "$bin/launcher" ./cmd/launcher
+cp sandbox/provider.cmake "$svc/Contents/Resources/"
+xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Broker.m -o "$app/Contents/MacOS/Broker"
+xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Runner.m -o "$bin/Runner"
+python3 macos/package.py "$tmp"
+identity=${CHICKEN_SIGN_IDENTITY:--}
+sign() { codesign --force --timestamp=none --sign "$identity" "$@"; }
+for helper in worker launcher; do
+  sign --entitlements "$tmp/inherit.plist" "$bin/$helper"
+done
+sign --entitlements "$tmp/sandbox.plist" "$svc"
+sign "$app"
+sign "$tmp/chicken"
+codesign --verify --deep --strict --verbose=2 "$app"
+if [[ -e bin/Chicken.app ]]; then mv bin/Chicken.app "$tmp/old.app"; fi
+mv "$app" bin/Chicken.app
+mv "$tmp/chicken" bin/chicken
+echo "Keep bin/chicken and bin/Chicken.app together. Run bin/chicken init on a new host."

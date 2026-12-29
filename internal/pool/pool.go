@@ -20,20 +20,26 @@ var (
 )
 
 type Policy struct {
-	Mode      string `json:"mode,omitempty"`
-	Slots     int    `json:"slots"`
-	CPU       int    `json:"cpu_millis"`
-	Memory    int    `json:"memory_mib"`
-	Seconds   int    `json:"timeout_seconds"`
-	Credits   int64  `json:"credits"`
-	AllowBusy bool   `json:"allow_busy"`
+	// Set only after validating the owner's separate approval. Never decoded from JSON.
+	approvalDir string
+	Mode        string `json:"mode,omitempty"`
+	Slots       int    `json:"slots"`
+	CPU         int    `json:"cpu_millis"`
+	Memory      int    `json:"memory_mib"`
+	Seconds     int    `json:"timeout_seconds"`
+	Credits     int64  `json:"credits"`
+	AllowBusy   bool   `json:"allow_busy"`
 }
 
 var Default = Policy{Mode: "strict", Slots: 1, CPU: 500, Memory: 768, Seconds: 45, Credits: 10000}
 
 func (p Policy) Validate() error {
-	if p.Mode != "" && p.Mode != "strict" {
-		return errors.New("only strict sandbox mode is supported")
+	if p.Mode == "trusted" {
+		if err := checkApproval(p); err != nil {
+			return err
+		}
+	} else if p.Mode != "" && p.Mode != "strict" {
+		return errors.New("unknown isolation mode")
 	}
 	if p.Slots < 1 || p.Slots > 8 || p.CPU < 100*p.Slots || p.CPU > 8000 ||
 		p.Memory < 256*p.Slots || p.Memory > 16384 || p.Seconds < 1 || p.Seconds > 300 ||
@@ -88,7 +94,7 @@ func Init(dir string) error {
 	return nil
 }
 
-func Open(dir string) (*Pool, error) {
+func readPolicy(dir string) (*Pool, error) {
 	p := &Pool{Dir: dir}
 	b, err := os.ReadFile(filepath.Join(dir, "host.json"))
 	if err != nil {
@@ -104,6 +110,14 @@ func Open(dir string) (*Pool, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+func Open(dir string) (*Pool, error) {
+	p, err := readPolicy(dir)
+	if err == nil {
+		loadApproval(p)
+	}
+	return p, err
 }
 
 type Execute func(context.Context, int, job.Job) ([]byte, error)

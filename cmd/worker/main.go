@@ -27,6 +27,10 @@ func run() error {
 	if err := checkSandbox(); err != nil {
 		return err
 	}
+	if runtime.GOOS == "darwin" && len(os.Args) == 2 && os.Args[1] == "probe" {
+		_, err := fmt.Print("sandboxed")
+		return err
+	}
 	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--probe" {
 		// Cargo and CMake open NUL for subprocesses. Some Windows Server
 		// builds do not grant LPAC access to that kernel device.
@@ -51,6 +55,9 @@ func run() error {
 		return err
 	}
 	project := len(os.Args) == 4
+	if runtime.GOOS == "darwin" {
+		project = len(os.Args) == 2 && os.Args[1] == "project"
+	}
 	if runtime.GOOS == "windows" {
 		project = os.Getenv("CHICKEN_PIPE") != ""
 	}
@@ -99,6 +106,12 @@ func run() error {
 		return fmt.Errorf("Rust is unavailable for this platform")
 	}
 	out := "artifact"
+	if runtime.GOOS == "darwin" {
+		args[0] = macTool(filepath.Base(args[0]))
+		if j.Kind == job.RustStart || j.Kind == job.RustLink {
+			args = append(args, "-Clinker="+macTool("clang"))
+		}
+	}
 	if runtime.GOOS == "windows" {
 		args[0] = windowsTool(filepath.Base(args[0]))
 		if j.Kind == job.Link || j.Kind == job.RustStart || j.Kind == job.RustLink {
@@ -121,6 +134,8 @@ func run() error {
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8"}
 	if runtime.GOOS == "windows" {
 		cmd.Env = windowsEnv()
+	} else if runtime.GOOS == "darwin" {
+		cmd.Env = os.Environ()
 	}
 	if err = cmd.Run(); err != nil {
 		return err

@@ -23,10 +23,21 @@ var launcherPath = "/usr/local/bin/launcher"
 var providerPath = "/etc/chicken/provider.cmake"
 
 func scratchDir() string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return os.TempDir()
 	}
 	return "/tmp"
+}
+
+func macTool(name string) string {
+	switch name {
+	case "clang":
+		return os.Getenv("CC")
+	case "clang++":
+		return os.Getenv("CXX")
+	default:
+		return os.Getenv(strings.ToUpper(name))
+	}
 }
 
 func windowsTool(name string) string {
@@ -43,6 +54,12 @@ func windowsEnv() []string {
 }
 
 func runProject(j job.Job) error {
+	if runtime.GOOS == "darwin" {
+		sourceRoot = filepath.Join(scratchDir(), "src")
+		buildRoot = filepath.Join(scratchDir(), "out")
+		launcherPath = os.Getenv("CHICKEN_LAUNCHER")
+		providerPath = os.Getenv("CHICKEN_PROVIDER")
+	}
 	if runtime.GOOS == "windows" {
 		sourceRoot = filepath.Join(scratchDir(), "src")
 		buildRoot = filepath.Join(scratchDir(), "out")
@@ -114,6 +131,12 @@ func runProject(j job.Job) error {
 }
 
 func tool(name string, args ...string) *exec.Cmd {
+	if runtime.GOOS == "darwin" {
+		cmd := exec.Command(macTool(name), args...)
+		cmd.Env = os.Environ()
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		return cmd
+	}
 	if runtime.GOOS == "windows" {
 		cmd := exec.Command(windowsTool(name), args...)
 		cmd.Stdin = os.Stdin
@@ -290,6 +313,9 @@ func cmake(o job.Options) (string, error) {
 		args = append(args, "-DCMAKE_C_COMPILER="+filepath.ToSlash(windowsTool("clang")), "-DCMAKE_CXX_COMPILER="+filepath.ToSlash(windowsTool("clang++")), "-DCMAKE_EXE_LINKER_FLAGS=-static -no-canonical-prefixes --ld-path="+filepath.ToSlash(windowsTool("ld.lld")))
 		args[5] = "MinGW Makefiles"
 		args = append(args, "-DCMAKE_MAKE_PROGRAM="+filepath.ToSlash(windowsTool("mingw32-make")))
+	}
+	if runtime.GOOS == "darwin" {
+		args = append(args, "-DCMAKE_OSX_SYSROOT="+os.Getenv("SDKROOT"), "-DCMAKE_MAKE_PROGRAM="+macTool("ninja"))
 	}
 	for _, def := range o.Defines {
 		args = append(args, "-D"+def)

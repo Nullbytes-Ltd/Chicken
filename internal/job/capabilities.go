@@ -27,9 +27,25 @@ type Capabilities struct {
 }
 
 func (c Capabilities) Check(image, kind string) error {
-	if c.Protocol != 1 || c.Mode != "strict" || c.Host == "" || c.Backend == "" || !c.Filesystem || !c.Offline || !c.CPUCap ||
-		!c.ProcessCap || !c.KillTree || !c.Deadline || (c.Memory != "cgroup-v2" && c.Memory != "job-commit") {
-		return errors.New("worker lacks required strict isolation or resource controls")
+	return c.CheckFor("strict", image, kind)
+}
+
+// The caller supplies the local owner's decision. A peer can never select it.
+func (c Capabilities) CheckFor(mode, image, kind string) error {
+	if c.Protocol != 1 || c.Host == "" || c.Backend == "" || !c.Filesystem || !c.Offline || !c.Deadline {
+		return errors.New("worker lacks required isolation or deadline")
+	}
+	switch c.Mode {
+	case "strict":
+		if !c.CPUCap || !c.ProcessCap || !c.KillTree || (c.Memory != "cgroup-v2" && c.Memory != "job-commit") || c.Backend == "macos-xpc" {
+			return errors.New("worker lacks required strict resource controls")
+		}
+	case "trusted":
+		if mode != "trusted" || c.Backend != "macos-xpc" || (c.Host != "darwin-arm64" && c.Host != "darwin-amd64") || c.Memory != "sampled-rss" || c.CPUCap || c.ProcessCap || c.KillTree {
+			return errors.New("Strict requires hard process-tree resource limits. Native macOS requires explicit owner approval via chicken trust -accept-best-effort-limits")
+		}
+	default:
+		return errors.New("unknown worker isolation mode")
 	}
 	if image == "" || image != c.Image {
 		return errors.New("toolchain mismatch")

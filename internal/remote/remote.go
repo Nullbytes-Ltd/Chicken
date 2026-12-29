@@ -89,7 +89,7 @@ func handler(offer job.Capabilities, slots int, run Runner) http.Handler {
 			http.Error(w, "invalid compile request", http.StatusBadRequest)
 			return
 		}
-		if req.Offer != offer.Digest() || offer.Check(req.Image, req.Job.Kind) != nil {
+		if req.Offer != offer.Digest() || offer.CheckFor(offer.Mode, req.Image, req.Job.Kind) != nil {
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
 			return
 		}
@@ -140,7 +140,7 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 		}
 	}
 	offer.Operations = ops
-	if err := offer.Check(offer.Image, ""); err != nil {
+	if err := offer.CheckFor(offer.Mode, offer.Image, ""); err != nil {
 		return err
 	}
 	cfg, err := id.config(true)
@@ -173,6 +173,10 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 }
 
 func negotiate(ctx context.Context, client *http.Client, addr, image, kind string) (string, error) {
+	return negotiateFor(ctx, client, addr, image, kind, "strict")
+}
+
+func negotiateFor(ctx context.Context, client *http.Client, addr, image, kind, mode string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(addr, "/")+discovery, nil)
@@ -189,13 +193,16 @@ func negotiate(ctx context.Context, client *http.Client, addr, image, kind strin
 	if res.StatusCode != 200 || err != nil || job.Decode(raw, &offer) != nil {
 		return "", errors.New("worker has no valid capability offer, check Chicken versions")
 	}
-	if err := offer.Check(image, kind); err != nil {
+	if err := offer.CheckFor(mode, image, kind); err != nil {
 		return "", err
 	}
 	return offer.Digest(), nil
 }
 
 func Client(addr string, id Identity, image string) (Runner, error) {
+	return ClientFor(addr, id, image, "strict")
+}
+func ClientFor(addr string, id Identity, image, mode string) (Runner, error) {
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("worker must be an https://host:port origin")
@@ -213,7 +220,7 @@ func Client(addr string, id Identity, image string) (Runner, error) {
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		digest, err := negotiate(ctx, client, addr, image, j.Kind)
+		digest, err := negotiateFor(ctx, client, addr, image, j.Kind, mode)
 		if err != nil {
 			return job.Result{Error: err.Error()}
 		}

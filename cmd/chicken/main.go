@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/build"
 	"github.com/Nullbytes-Ltd/Chicken/internal/deps"
@@ -20,9 +21,10 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/sandbox"
 )
 
-const usage = `Chicken · distributed compilation for Linux and Windows
+const usage = `Chicken · distributed compilation for Linux, Windows and macOS
 
   chicken init                 create the host policy and credit ledger
+  chicken trust -accept-best-effort-limits | -revoke   macOS owner only
   chicken status               show policy and current pool balance
   chicken platforms            list installed target images
   chicken capabilities         probe the selected sandbox and list supported operations
@@ -60,9 +62,12 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet(sub, flag.ContinueOnError)
 	var id remote.Identity
 	var opts job.Options
-	var offline, refresh bool
+	var offline, refresh, accept, revoke bool
 	var output, workers, listen, platform string
 	switch sub {
+	case "trust":
+		flags.BoolVar(&accept, "accept-best-effort-limits", false, "approve Trusted builds and agent jobs on this Mac with sampled resource limits and best-effort process cleanup")
+		flags.BoolVar(&revoke, "revoke", false, "withdraw approval and return to Strict mode")
 	case "capabilities":
 		flags.StringVar(&platform, "platform", "native", "target platform name")
 	case "agent", "build", job.Cargo, job.CMake:
@@ -95,11 +100,11 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (sub == "agent" || sub == "init" || sub == "status" || sub == "platforms" || sub == "capabilities") && flags.NArg() != 0 {
+	if (sub == "trust" || sub == "agent" || sub == "init" || sub == "status" || sub == "platforms" || sub == "capabilities") && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
 	if !sandbox.SupportedAccount() {
-		return errors.New("use a non-elevated Windows account or a non-root Linux account")
+		return errors.New("use a non-elevated Windows account or a non-root Linux or macOS account")
 	}
 	if sub == "platforms" {
 		names, err := sandbox.Installed(ctx)
@@ -119,6 +124,20 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	dir := filepath.Join(home, "chicken")
+	if sub == "trust" {
+		if accept == revoke {
+			return errors.New("choose -revoke or -accept-best-effort-limits. Trusted permits local builds and authenticated agent jobs without hard tree-wide CPU, memory, or process limits")
+		}
+		if err := pool.SetTrusted(dir, accept); err != nil {
+			return err
+		}
+		if accept {
+			fmt.Println("Approved Trusted mode for this account and host policy. CPU, memory and process-group controls are best effort.")
+		} else {
+			fmt.Println("Revoked Trusted approval. Strict mode is active.")
+		}
+		return nil
+	}
 	if sub == "init" {
 		if err = pool.Init(dir); err != nil {
 			return err
@@ -140,19 +159,44 @@ func run(ctx context.Context, args []string) error {
 		fmt.Printf("Policy %s\nSlots %d | CPU %dm | memory %d MiB | timeout %ds | allow busy %t\nCredits %d spent or reserved / %d total (%d available)\n", dir, v.Slots, v.CPU, v.Memory, v.Seconds, v.AllowBusy, spent, v.Credits, max(v.Credits-spent, 0))
 		return nil
 	}
+	if sub == "capabilities" {
+		offer, err := sandbox.Inspect(ctx, p.Policy, platform)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(offer)
+	}
+	if p.Policy.Mode == "trusted" {
+		fmt.Fprintln(os.Stderr, "Chicken Trusted mode | best-effort resource limits and process cleanup")
+		guarded, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		ctx = guarded
+		go func() {
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-guarded.Done():
+					return
+				case <-ticker.C:
+					if err := p.Policy.Validate(); err != nil {
+						cancel(err)
+						return
+					}
+				}
+			}
+		}()
+	}
 	r, err := sandbox.OpenFor(ctx, p.Policy, platform)
 	if err != nil {
 		return err
 	}
 	offer := r.Capabilities()
-	if sub == "capabilities" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(offer)
-	}
 	var services sandbox.Services
 	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result {
-		if err := offer.Check(offer.Image, j.Kind); err != nil {
+		if err := offer.CheckFor(p.Policy.Mode, offer.Image, j.Kind); err != nil {
 			return job.Result{Error: err.Error()}
 		}
 		return p.Run(ctx, j, func(ctx context.Context, slot int, j job.Job) ([]byte, error) {
@@ -160,7 +204,7 @@ func run(ctx context.Context, args []string) error {
 		})
 	}}
 	if sub == "agent" {
-		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | %s strict | toolchain %.12s | %d slots\n", listen, platform, offer.Backend, offer.Image, p.Policy.Slots)
+		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | %s %s | toolchain %.12s | %d slots\n", listen, platform, offer.Backend, offer.Mode, offer.Image, p.Policy.Slots)
 		return remote.Serve(ctx, listen, id, offer, p.Policy.Slots, local.Run)
 	}
 	var lanes []build.Worker
@@ -170,7 +214,7 @@ func run(ctx context.Context, args []string) error {
 			lanes = append(lanes, local)
 			continue
 		}
-		client, err := remote.Client(s, id, offer.Image)
+		client, err := remote.ClientFor(s, id, offer.Image, p.Policy.Mode)
 		if err != nil {
 			return err
 		}
