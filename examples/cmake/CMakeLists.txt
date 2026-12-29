@@ -8,8 +8,7 @@ add_library(arithmetic STATIC src/double.c)
 target_compile_definitions(arithmetic PRIVATE FACTOR=2)
 target_include_directories(arithmetic PUBLIC include)
 
-# The small generated-header unit is suitable for remote compilation even
-# when expanding the platform's iostream headers exceeds the 2 MiB limit.
+# Exercise generated headers and the platform's C++ standard library.
 add_executable(demo src/main.cpp src/answer.cpp)
 target_compile_features(demo PRIVATE cxx_std_20)
 target_include_directories(demo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

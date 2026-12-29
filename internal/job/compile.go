@@ -29,7 +29,7 @@ func RustOption(arg string) bool {
 func (j Job) IsUnit() bool { return j.Kind == PreC || j.Kind == PreCPP || j.Kind == CargoLib }
 
 func (j Job) validateUnit() error {
-	if j.Size() > MaxInput || len(j.Input.Data) == 0 || len(j.Flags) > 64 {
+	if (j.stream == nil && (j.Size() > MaxInput || len(j.Input.Data) == 0)) || len(j.Flags) > 64 {
 		return errors.New("invalid compiler unit size")
 	}
 	if j.Kind == CargoLib {

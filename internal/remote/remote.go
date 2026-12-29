@@ -54,6 +54,40 @@ func (id Identity) config(server bool) (*tls.Config, error) {
 
 type Runner func(context.Context, job.Job) job.Result
 
+// Keep the legacy JSON path bounded exactly as before. Streamed requests
+// have a known length and one small metadata block. Never accept encoded
+// or chunked streams with an unknown cost.
+func readCompileRequest(r *http.Request, local bool) (job.Request, int) {
+	var req job.Request
+	if r.Header.Get("Content-Encoding") != "" {
+		return req, http.StatusUnsupportedMediaType
+	}
+	if r.Header.Get("Content-Type") == job.StreamType {
+		if r.ContentLength <= 0 || len(r.TransferEncoding) != 0 {
+			return req, http.StatusLengthRequired
+		}
+		var err error
+		req, err = job.ReadFrame(r.Body, r.ContentLength)
+		if err != nil || local && (req.Image != "" || req.Offer != "") {
+			return req, http.StatusBadRequest
+		}
+		return req, 0
+	}
+	b, err := job.Read(r.Body, job.MaxWire)
+	if err != nil {
+		return req, http.StatusRequestEntityTooLarge
+	}
+	// File bytes are base64. Bound array entries before JSON decoding.
+	var dst any = &req
+	if local {
+		dst = &req.Job
+	}
+	if bytes.Count(b, []byte(",")) > 3*job.MaxFiles+16 || job.Decode(b, dst) != nil || req.Job.Validate(false) != nil {
+		return req, http.StatusBadRequest
+	}
+	return req, 0
+}
+
 func handler(offer job.Capabilities, policy pool.Policy, run Runner) http.Handler {
 	active := make(chan struct{}, policy.Slots)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,20 +118,17 @@ func handler(offer job.Capabilities, policy pool.Policy, run Runner) http.Handle
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
-		b, err := job.Read(r.Body, job.MaxWire)
-		if err != nil {
-			http.Error(w, "body too large or unreadable", http.StatusRequestEntityTooLarge)
-			return
-		}
-		var req job.Request
-		// File bytes are base64 and valid names contain no commas. Limit
-		// separators before decoding to bound even arrays of null entries.
-		if bytes.Count(b, []byte(",")) > 3*job.MaxFiles+16 || job.Decode(b, &req) != nil || req.Job.Validate(false) != nil {
-			http.Error(w, "invalid compile request", http.StatusBadRequest)
+		req, status := readCompileRequest(r, false)
+		if status != 0 {
+			http.Error(w, "invalid compile request", status)
 			return
 		}
 		if req.Offer != offer.Digest() || offer.CheckFor(policy.Mode, req.Image, req.Job.Kind) != nil {
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
+			return
+		}
+		if req.Job.Streamed() && req.Job.Size() > min(offer.MaxPreprocessed, policy.PreprocessedLimit()) {
+			http.Error(w, "preprocessed input exceeds slot budget", http.StatusRequestEntityTooLarge)
 			return
 		}
 		result := run(r.Context(), req.Job)
@@ -187,6 +218,12 @@ func negotiate(ctx context.Context, client *http.Client, addr, image, kind strin
 }
 
 func negotiateFor(ctx context.Context, client *http.Client, addr, image, kind, mode string) (string, error) {
+	return negotiateSize(ctx, client, addr, image, kind, mode, 0)
+}
+
+var errStreamLimit = errors.New("worker does not accept a preprocessed stream of this size")
+
+func negotiateSize(ctx context.Context, client *http.Client, addr, image, kind, mode string, streamSize int) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(addr, "/")+discovery, nil)
@@ -205,6 +242,9 @@ func negotiateFor(ctx context.Context, client *http.Client, addr, image, kind, m
 	}
 	if err := offer.CheckFor(mode, image, kind); err != nil {
 		return "", err
+	}
+	if streamSize > offer.MaxPreprocessed {
+		return "", errStreamLimit
 	}
 	return offer.Digest(), nil
 }
@@ -234,19 +274,23 @@ func ClientFor(addr string, id Identity, image string, policy pool.Policy) (Runn
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		digest, err := negotiateFor(ctx, client, addr, image, j.Kind, policy.Mode)
+		size := 0
+		if j.Streamed() {
+			size = j.Size()
+		}
+		digest, err := negotiateSize(ctx, client, addr, image, j.Kind, policy.Mode, size)
+		if errors.Is(err, errStreamLimit) {
+			// Preflight only. No bytes have gone to the peer. The project
+			// relay will request the original local compiler invocation.
+			return job.Result{}
+		}
 		if err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		data, err := json.Marshal(job.Request{Image: image, Job: j, Offer: digest})
-		if err != nil || len(data) > job.MaxWire {
-			return job.Result{Error: "request too large"}
-		}
-		req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimSuffix(addr, "/")+endpoint, bytes.NewReader(data))
+		req, err := job.CompileRequest(ctx, strings.TrimSuffix(addr, "/")+endpoint, job.Request{Image: image, Job: j, Offer: digest})
 		if err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		req.Header.Set("Content-Type", "application/json")
 		if err := policy.Validate(); err != nil {
 			return job.Result{Error: err.Error()}
 		}

@@ -40,9 +40,18 @@ func Dispatch(workers []Worker, log io.Writer) (remote.Runner, func()) {
 		}
 		result := w.Run(ctx, j)
 		mu.Lock()
+		if j.Streamed() && result.Error == "" && len(result.Data) == 0 {
+			fmt.Fprintf(log, "local  %s  %d bytes exceed the selected worker's advertised input limit\n", j.Kind, j.Size())
+			mu.Unlock()
+			return result
+		}
 		jobs++
 		credits += result.Credits
-		fmt.Fprintf(log, "%s  %s  %s  %d credits\n", w.Name, j.Kind, clean(j.Input.Name), result.Credits)
+		detail := ""
+		if j.Streamed() {
+			detail = fmt.Sprintf("  streamed %d bytes", j.Size())
+		}
+		fmt.Fprintf(log, "%s  %s  %s  %d credits%s\n", w.Name, j.Kind, clean(j.Input.Name), result.Credits, detail)
 		mu.Unlock()
 		return result
 	}

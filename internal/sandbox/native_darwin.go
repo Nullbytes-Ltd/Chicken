@@ -1,11 +1,10 @@
 package sandbox
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -52,7 +51,11 @@ func Installed(ctx context.Context) ([]string, error) {
 	return []string{"native"}, nil
 }
 
-func (b *macBackend) Capabilities() job.Capabilities { return b.offer }
+func (b *macBackend) Capabilities() job.Capabilities {
+	c := b.offer
+	c.MaxPreprocessed = b.policy.PreprocessedLimit()
+	return c
+}
 
 func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, error) {
 	if !SupportedAccount() || platform != "native" {
@@ -106,14 +109,14 @@ func (b *macBackend) Execute(ctx context.Context, slot int, j job.Job, svc Servi
 			mode = "distributed"
 		}
 	}
-	data, err := json.Marshal(j)
+	data, err := workerInput(b.policy, j)
 	if err != nil {
 		return nil, err
 	}
 	return b.invoke(ctx, mode, data, j.OutputLimit(), count, svc)
 }
 
-func (b *macBackend) invoke(ctx context.Context, mode string, input []byte, limit, count int, svc Services) ([]byte, error) {
+func (b *macBackend) invoke(ctx context.Context, mode string, input io.Reader, limit, count int, svc Services) ([]byte, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
@@ -137,7 +140,7 @@ func (b *macBackend) invoke(ctx context.Context, mode string, input []byte, limi
 	cmd.Dir = "/"
 	cmd.WaitDelay = 2 * time.Second
 	out, diagnostics := capped{remaining: limit}, capped{remaining: job.MaxLog}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &out, &diagnostics
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, &out, &diagnostics
 	var receive *net.UnixConn
 	if count > 0 {
 		var send *os.File

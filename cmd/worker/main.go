@@ -46,12 +46,8 @@ func run() error {
 		_, err = fmt.Print("strict")
 		return err
 	}
-	data, err := job.Read(os.Stdin, 46<<20)
+	j, err := job.ReadWorkerInput(os.Stdin)
 	if err != nil {
-		return err
-	}
-	var j job.Job
-	if err = job.Decode(data, &j); err != nil {
 		return err
 	}
 	project := len(os.Args) == 4
@@ -93,7 +89,20 @@ func run() error {
 	if j.Kind == job.RustStart {
 		j.Input = job.File{Name: "start.rs", Data: []byte("fn main() -> impl std::process::Termination { chicken_entry::__chicken_main() }")}
 	}
-	if j.Input.Name != "" {
+	if j.Streamed() {
+		f, err := os.OpenFile(j.Input.Name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		err = j.CopySource(f)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	} else if j.Input.Name != "" {
 		if err = os.MkdirAll(filepath.Dir(j.Input.Name), 0700); err != nil {
 			return err
 		}

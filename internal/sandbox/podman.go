@@ -72,7 +72,9 @@ func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
 }
 
 func (r *Runtime) Capabilities() job.Capabilities {
-	return strict("rootless-podman", r.ID, "cgroup-v2")
+	c := strict("rootless-podman", r.ID, "cgroup-v2")
+	c.MaxPreprocessed = r.Policy.PreprocessedLimit()
+	return c
 }
 
 func openPodman(ctx context.Context, p pool.Policy, platform string) (*Runtime, error) {
@@ -151,7 +153,7 @@ func (w *capped) Write(b []byte) (int, error) {
 }
 
 func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job, svc Services) ([]byte, error) {
-	data, err := json.Marshal(j)
+	data, err := workerInput(r.Policy, j)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +187,7 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job, svc Services
 	cmd.WaitDelay = 2 * time.Second
 	var logbuf = capped{remaining: job.MaxLog}
 	var artifact = capped{remaining: j.OutputLimit()}
-	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdin = data
 	cmd.Stdout = &artifact
 	cmd.Stderr = &logbuf
 	err = cmd.Run()

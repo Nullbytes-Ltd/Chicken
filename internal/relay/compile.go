@@ -1,64 +1,140 @@
 package relay
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
-// Preprocess runs the initiating compiler with its local headers, defines
-// and generated inputs. Only the expanded unit and validated flags travel.
-// Empty and oversized units need the original local compiler invocation.
-func Preprocess(ctx context.Context, cmd *exec.Cmd, cpp bool, flags []string) (job.Job, bool, error) {
+// Prepared owns the temporary file, if any, until dispatch finishes.
+type Prepared struct {
+	job.Job
+	file *os.File
+}
+
+func (p *Prepared) Close() {
+	if p.file != nil {
+		p.file.Close()
+		os.Remove(p.file.Name())
+		p.file = nil
+	}
+}
+
+// Each project has a private temporary directory. Exclusive creates limit
+// all of its concurrent wrappers together to two large staging files.
+// The files are never shared with an agent or opened by a host process.
+func stage() (*os.File, error) {
+	for _, name := range []string{"chicken-unit-0.tmp", "chicken-unit-1.tmp"} {
+		f, err := os.OpenFile(filepath.Join(os.TempDir(), name), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if !errors.Is(err, os.ErrExist) {
+			return f, err
+		}
+	}
+	return nil, nil
+}
+
+// Preprocess keeps small units in memory. Larger units must finish
+// successfully in the initiating sandbox before any upload can start.
+func Preprocess(ctx context.Context, cmd *exec.Cmd, cpp bool, flags []string) (Prepared, bool, error) {
 	if len(flags) > 64 {
-		return job.Job{}, false, nil
+		return Prepared{}, false, nil
 	}
 	for _, flag := range flags {
 		if !job.ClangOption(flag) {
-			return job.Job{}, false, nil
+			return Prepared{}, false, nil
 		}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return job.Job{}, false, err
+		return Prepared{}, false, err
 	}
 	if err = cmd.Start(); err != nil {
-		return job.Job{}, false, err
+		return Prepared{}, false, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(stdout, job.MaxInput+1))
-	if readErr != nil || len(data) > job.MaxInput {
+	kind, name := job.PreC, "unit.i"
+	if cpp {
+		kind, name = job.PreCPP, "unit.ii"
+	}
+	if readErr == nil && len(data) > job.MaxInput {
+		return stageUnit(ctx, cmd, stdout, kind, flags, data)
+	}
+	if readErr != nil {
 		stdout.Close()
 	}
 	err = cmd.Wait()
 	if readErr != nil {
-		return job.Job{}, false, readErr
+		return Prepared{}, false, readErr
 	}
-	if len(data) > job.MaxInput {
-		// Best-effort, fixed-size local accounting. Never send the oversized
-		// buffer or turn an unavailable diagnostic into a build failure.
-		reportOversize(ctx)
-		return job.Job{}, false, nil
+	if err != nil || len(data) == 0 {
+		return Prepared{}, false, err
+	}
+	j := job.Job{Kind: kind, Input: job.File{Name: name, Data: data}, Flags: flags}
+	return Prepared{Job: j}, true, nil
+}
+
+func stageUnit(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser, kind string, flags []string, prefix []byte) (Prepared, bool, error) {
+	f, err := stage()
+	if f == nil {
+		stdout.Close()
+		cmd.Wait()
+		// Both slots occupied: compile as usual in the project sandbox.
+		return Prepared{}, false, err
+	}
+	p := Prepared{file: f}
+	keep := false
+	defer func() {
+		if !keep {
+			p.Close()
+		}
+	}()
+	n, err := f.Write(prefix)
+	size := int64(n)
+	if err == nil {
+		m, e := io.Copy(f, io.LimitReader(stdout, job.MaxPreprocessed-size))
+		size += m
+		err = e
+	}
+	oversized := false
+	if err == nil && size == job.MaxPreprocessed {
+		var extra [1]byte
+		n, e := io.ReadFull(stdout, extra[:])
+		oversized = n > 0
+		if e != io.EOF {
+			err = e
+		}
+	}
+	if err != nil || oversized {
+		stdout.Close()
+	}
+	exit := cmd.Wait()
+	if ctx.Err() != nil {
+		return Prepared{}, false, ctx.Err()
 	}
 	if err != nil {
-		return job.Job{}, false, err
+		return Prepared{}, false, err
 	}
-	if len(data) == 0 {
-		return job.Job{}, false, nil
+	if oversized {
+		reportOversize(ctx)
+		return Prepared{}, false, nil
 	}
-	j := job.Job{Kind: job.PreC, Input: job.File{Name: "unit.i", Data: data}, Flags: flags}
-	if cpp {
-		j.Kind = job.PreCPP
-		j.Input.Name = "unit.ii"
+	if exit != nil {
+		return Prepared{}, false, exit
 	}
-	return j, true, nil
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return Prepared{}, false, err
+	}
+	p.Job, err = job.StreamUnit(kind, flags, int(size), f)
+	keep = err == nil
+	return p, keep, err
 }
 
 var client = &http.Client{
@@ -92,15 +168,10 @@ func compile(ctx context.Context, c *http.Client, j job.Job) ([]byte, error) {
 	if err := j.Validate(false); err != nil {
 		return nil, err
 	}
-	b, err := json.Marshal(j)
+	req, err := job.CompileRequest(ctx, "http://chicken/compile", job.Request{Job: j})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://chicken/compile", bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	res, err := c.Do(req)
 	if err != nil {
 		return nil, err

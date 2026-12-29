@@ -98,12 +98,26 @@ test "$("$tmp/rust")" = 42
 "$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/hello" examples/rust/hello.rs
 test "$("$tmp/hello")" = 'Hello from Chicken!'
 
-# Prove an actual remote compiler invocation for each supported language.
+# Expand a small header to more than 4 MiB in each language. The compiler
+# checks every byte, but the object is tiny and does not embed the string.
+cp -R examples/cmake "$tmp/large"
+{
+  printf '#define BLOCK0 "%01024d"\n' 0
+  for i in {1..12}; do
+    echo "#define BLOCK$i BLOCK$((i-1)) BLOCK$((i-1))"
+  done
+  echo 'typedef char verify_size[sizeof(BLOCK12) == 4194305 ? 1 : -1];'
+} > "$tmp/large/src/expanded.h"
+for src in double.c answer.cpp; do
+  echo '#include "expanded.h"' >> "$tmp/large/src/$src"
+done
 "$chicken" cmake "${tls[@]}" -workers "$url" -release -target demo \
-  -o "$tmp/cmake-remote" examples/cmake 2>&1 | tee "$tmp/cmake.log"
+  -o "$tmp/cmake-remote" "$tmp/large" 2>&1 | tee "$tmp/cmake.log"
 test "$("$tmp/cmake-remote")" = 42
-grep -F "$url  clang-i  " "$tmp/cmake.log"
-grep -F "$url  clang-ii  " "$tmp/cmake.log"
+for kind in clang-i clang-ii; do
+  grep -F "$url  $kind  " "$tmp/cmake.log" | grep -E 'streamed [4-9][0-9]{6} bytes'
+done
+echo 'Verified large preprocessed C and C++ units over mutual TLS'
 "$chicken" cargo "${tls[@]}" -workers "$url" -features double -target chicken-demo \
   -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
 test "$("$tmp/cargo-remote")" = 42

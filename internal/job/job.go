@@ -34,6 +34,8 @@ type File struct {
 }
 
 type Job struct {
+	// A large source is a single-use reader. JSON cannot set it.
+	stream    *unitStream
 	Kind      string   `json:"kind"`
 	Input     File     `json:"input"`
 	Files     []File   `json:"files,omitempty"`
@@ -88,6 +90,9 @@ func Header(name string) bool { return header.MatchString(name) }
 
 func (j Job) Size() int {
 	n := len(j.Input.Data)
+	if j.stream != nil {
+		n += j.stream.size
+	}
 	for _, f := range j.Files {
 		n += len(f.Data)
 	}
@@ -97,6 +102,10 @@ func (j Job) Size() int {
 // Validate allows projects and links only on the initiating machine. All
 // distributed compiler options and source paths have narrow allowlists.
 func (j Job) Validate(local bool) error {
+	if j.stream != nil && (j.Kind != PreC && j.Kind != PreCPP || j.stream.r == nil ||
+		j.stream.size <= MaxInput || j.stream.size > MaxPreprocessed || len(j.Input.Data) != 0) {
+		return errors.New("invalid preprocessed stream")
+	}
 	if j.Input.Executable {
 		return errors.New("invalid executable input")
 	}

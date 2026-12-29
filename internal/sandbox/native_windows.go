@@ -135,7 +135,11 @@ type windowsBackend struct {
 	offer  job.Capabilities
 }
 
-func (b *windowsBackend) Capabilities() job.Capabilities { return b.offer }
+func (b *windowsBackend) Capabilities() job.Capabilities {
+	c := b.offer
+	c.MaxPreprocessed = b.policy.PreprocessedLimit()
+	return c
+}
 
 func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, error) {
 	if !SupportedAccount() {
@@ -206,7 +210,7 @@ func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc S
 	if err := b.offer.Check(b.offer.Image, j.Kind); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(j)
+	data, err := workerInput(b.policy, j)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +220,7 @@ func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc S
 	return b.invoke(ctx, data, j.OutputLimit(), svc)
 }
 
-func (b *windowsBackend) invoke(ctx context.Context, data []byte, limit int, svc Services) ([]byte, error) {
+func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, svc Services) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

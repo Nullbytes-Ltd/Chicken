@@ -11,19 +11,20 @@ import (
 // Capabilities describe a specific host and immutable toolchain. A declaration
 // is authenticated by mTLS, not a proof of honest operation by the host.
 type Capabilities struct {
-	Protocol   int      `json:"protocol"`
-	Host       string   `json:"host"`
-	Backend    string   `json:"backend"`
-	Image      string   `json:"image"`
-	Mode       string   `json:"mode"`
-	Memory     string   `json:"memory"`
-	Filesystem bool     `json:"filesystem"`
-	Offline    bool     `json:"offline"`
-	CPUCap     bool     `json:"cpu_cap"`
-	ProcessCap bool     `json:"process_cap"`
-	KillTree   bool     `json:"kill_tree"`
-	Deadline   bool     `json:"deadline"`
-	Operations []string `json:"operations"`
+	Protocol        int      `json:"protocol"`
+	Host            string   `json:"host"`
+	Backend         string   `json:"backend"`
+	Image           string   `json:"image"`
+	Mode            string   `json:"mode"`
+	Memory          string   `json:"memory"`
+	Filesystem      bool     `json:"filesystem"`
+	Offline         bool     `json:"offline"`
+	CPUCap          bool     `json:"cpu_cap"`
+	ProcessCap      bool     `json:"process_cap"`
+	KillTree        bool     `json:"kill_tree"`
+	Deadline        bool     `json:"deadline"`
+	Operations      []string `json:"operations"`
+	MaxPreprocessed int      `json:"max_preprocessed_bytes,omitempty"`
 }
 
 func (c Capabilities) Check(image, kind string) error {
@@ -32,6 +33,9 @@ func (c Capabilities) Check(image, kind string) error {
 
 // The caller supplies the local owner's decision. A peer can never select it.
 func (c Capabilities) CheckFor(mode, image, kind string) error {
+	if c.MaxPreprocessed != 0 && (c.MaxPreprocessed < MaxInput || c.MaxPreprocessed > MaxPreprocessed) {
+		return errors.New("invalid preprocessed input limit")
+	}
 	if c.Protocol != 1 || c.Host == "" || c.Backend == "" || !c.Filesystem || !c.Offline || !c.Deadline {
 		return errors.New("worker lacks required isolation or deadline")
 	}

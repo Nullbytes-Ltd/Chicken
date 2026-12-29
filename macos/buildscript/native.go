@@ -154,7 +154,8 @@ func (p *nativePlan) unit(ctx context.Context, src, obj string) error {
 			return fmt.Errorf("preprocess %s: %w: %s", filepath.Base(src), err, log)
 		}
 		if ok {
-			data, err := p.dispatch(ctx, j)
+			defer j.Close()
+			data, err := p.dispatch(ctx, j.Job)
 			if err != nil {
 				return fmt.Errorf("compile %s: %w", filepath.Base(src), err)
 			}

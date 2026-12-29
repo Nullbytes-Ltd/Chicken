@@ -67,6 +67,26 @@ func TestWindowsCompile(t *testing.T) {
 		t.Fatalf("link: %d bytes, %v", len(data), err)
 	}
 }
+
+// Compile-only workers need no Cargo or NUL permission for streamed units.
+func TestWindowsLargeUnit(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	for _, kind := range []string{job.PreC, job.PreCPP} {
+		src := append(bytes.Repeat([]byte(" "), 3<<20), []byte("int answer(void){return 42;}\n")...)
+		j, err := job.StreamUnit(kind, nil, len(src), bytes.NewReader(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := b.Execute(context.Background(), 0, j, Services{})
+		if err != nil || len(out) < 16 {
+			t.Fatalf("%s streamed object: %d bytes, %v", kind, len(out), err)
+		}
+	}
+}
 func TestWindowsRust(t *testing.T) {
 	dir := os.Getenv("CHICKEN_TEST_SDK")
 	if dir == "" {

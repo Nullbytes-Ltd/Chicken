@@ -27,11 +27,21 @@ func TestPreprocess(t *testing.T) {
 	case "valid":
 		os.Stdout.WriteString("int value = 42;")
 		os.Exit(0)
-	case "oversized":
+	case "large":
 		os.Stdout.Write(bytes.Repeat([]byte("X"), job.MaxInput+100))
+		os.Exit(0)
+	case "oversized":
+		block := make([]byte, 64<<10)
+		for i := 0; i <= job.MaxPreprocessed; i += len(block) {
+			os.Stdout.Write(block)
+		}
 		os.Exit(0)
 	case "failed":
 		os.Exit(1)
+	}
+	tmp := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(key, tmp)
 	}
 	for _, tc := range []struct {
 		mode       string
@@ -39,17 +49,29 @@ func TestPreprocess(t *testing.T) {
 		kind, name string
 	}{
 		{"valid", false, job.PreC, "unit.i"}, {"valid", true, job.PreCPP, "unit.ii"},
+		{"large", false, job.PreC, "unit.i"}, {"large", true, job.PreCPP, "unit.ii"},
 		{"oversized", true, "", ""}, {"failed", false, "", ""},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestPreprocess$")
 		cmd.Env = append(os.Environ(), "CHICKEN_TEST_PREPROCESS="+tc.mode)
 		flags := []string{"-O2", "-ffunction-sections"}
 		j, ok, err := Preprocess(context.Background(), cmd, tc.cpp, flags)
-		if (err != nil) != (tc.mode == "failed") || ok != (tc.mode == "valid") {
+		if (err != nil) != (tc.mode == "failed") || ok != (tc.mode == "valid" || tc.mode == "large") {
 			t.Fatal(tc.mode, err, ok)
 		}
-		if ok && (j.Kind != tc.kind || j.Input.Name != tc.name || string(j.Input.Data) != "int value = 42;" || !slices.Equal(j.Flags, flags) || j.Validate(false) != nil) {
+		if ok && (j.Kind != tc.kind || j.Input.Name != tc.name || !slices.Equal(j.Flags, flags) || j.Validate(false) != nil) {
 			t.Fatal(j)
+		}
+		if tc.mode == "large" {
+			if !j.Streamed() || j.Size() != job.MaxInput+100 || j.CopySource(io.Discard) != nil {
+				t.Fatal("invalid large unit")
+			}
+		} else if ok && string(j.Input.Data) != "int value = 42;" {
+			t.Fatal("small unit changed")
+		}
+		j.Close()
+		if files, err := os.ReadDir(tmp); err != nil || len(files) != 0 {
+			t.Fatal("staging files leaked", files, err)
 		}
 	}
 	for _, arg := range []string{"-I/private", "-DBASE=5", "-Xclang", "@file", "-o", "-ivfsoverlay", "--target=arbitrary"} {

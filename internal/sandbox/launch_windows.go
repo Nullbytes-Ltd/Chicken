@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -192,7 +191,7 @@ func launch(exe, dir string, args, env []string, sid *windows.SID, h windows.Han
 	return pi, err
 }
 
-func runProcess(ctx context.Context, h windows.Handle, sid *windows.SID, exe, dir string, args, env []string, input []byte, limit int) ([]byte, error) {
+func runProcess(ctx context.Context, h windows.Handle, sid *windows.SID, exe, dir string, args, env []string, input io.Reader, limit int) ([]byte, error) {
 	var parent, child [3]*os.File
 	for i := range child {
 		r, w, err := os.Pipe()
@@ -221,7 +220,13 @@ func runProcess(ctx context.Context, h windows.Handle, sid *windows.SID, exe, di
 	out, diag := capped{remaining: limit}, capped{remaining: job.MaxLog}
 	var wg sync.WaitGroup
 	wg.Add(3)
-	go func() { defer wg.Done(); defer parent[0].Close(); _, _ = io.Copy(parent[0], bytes.NewReader(input)) }()
+	go func() {
+		defer wg.Done()
+		defer parent[0].Close()
+		if input != nil {
+			_, _ = io.Copy(parent[0], input)
+		}
+	}()
 	for i, w := range []*capped{&out, &diag} {
 		go func() { defer wg.Done(); _, _ = io.Copy(w, parent[i+1]) }()
 	}

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"runtime"
 
@@ -15,6 +16,13 @@ import (
 type Services struct {
 	Relay        remote.Runner
 	Dependencies http.Handler
+}
+
+func workerInput(p pool.Policy, j job.Job) (io.Reader, error) {
+	if j.Streamed() && j.Size() > p.PreprocessedLimit() {
+		return nil, errors.New("preprocessed input exceeds slot budget")
+	}
+	return job.WorkerInput(j)
 }
 
 type Backend interface {

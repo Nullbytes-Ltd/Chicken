@@ -1,10 +1,10 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -73,7 +73,7 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 			if n != 1 {
 				unit = "units"
 			}
-			fmt.Fprintf(os.Stderr, "local  %d preprocessed %s exceeded %d MiB and stayed on the initiator\n", n, unit, job.MaxInput>>20)
+			fmt.Fprintf(os.Stderr, "local  %d preprocessed %s exceeded %d MiB and stayed on the initiator\n", n, unit, job.MaxPreprocessed>>20)
 		}
 	}
 }
@@ -109,16 +109,24 @@ func relayHandler(run Runner) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		b, err := job.Read(r.Body, job.MaxWire)
-		var j job.Job
-		if err != nil || bytes.Count(b, []byte(",")) > 3*job.MaxFiles+16 || job.Decode(b, &j) != nil || !j.IsUnit() || j.Validate(false) != nil {
+		req, status := readCompileRequest(r, true)
+		if status != 0 || !req.Job.IsUnit() {
 			http.Error(w, "invalid compiler request", http.StatusBadRequest)
 			return
 		}
+		j := req.Job
 		result := run(r.Context(), j)
 		// An explicit local lane uses the original invocation in the isolated
 		// project container. Transport and compiler errors are never retried.
 		if result.Error == "" && len(result.Data) == 0 {
+			// A local lane or size refusal never forwarded this payload.
+			// Drain only the fixed, bounded frame before replying.
+			if j.Streamed() {
+				if err := j.CopySource(io.Discard); err != nil {
+					http.Error(w, "incomplete preprocessed unit", http.StatusBadRequest)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

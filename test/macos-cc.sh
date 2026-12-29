@@ -78,14 +78,7 @@ echo 'fn main() { println!("{}", arithmetic::answer(chicken_native::value())); }
 test "$("$tmp/mixed-demo")" = 42
 test "$(grep -Fc "$url  cargo-rlib  " "$tmp/mixed.log")" = 1
 test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/mixed.log")" = 1
-# Apple libc++ header expansion varies with the selected Xcode release.
-# Count both distributed and explicitly oversized C++ units.
-cpp_count=$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")
-if [[ "$cpp_count" = 1 ]]; then
-  grep -Fq '1 preprocessed unit exceeded 2 MiB' "$tmp/mixed.log"
-else
-  test "$cpp_count" = 2
-fi
+test "$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")" = 2
 echo 'Verified remote C, C++ and Rust objects with local Cargo linking'
 
 # A semantic error passes preprocessing. The agent must report it once,

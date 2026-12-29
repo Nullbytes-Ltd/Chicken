@@ -52,6 +52,16 @@ func (p Policy) Validate() error {
 // Per-slot integer division rounds down, never above the pool ceiling.
 func (p Policy) PerSlot() (int, int) { return p.CPU / p.Slots, p.Memory / p.Slots }
 
+// Bound source scratch to 1/16 of a slot, even when busy-host checks
+// are explicitly waived. The existing OS limits cover the whole compile.
+func (p Policy) PreprocessedLimit() int {
+	if p.Slots < 1 {
+		return job.MaxInput
+	}
+	_, mib := p.PerSlot()
+	return min(job.MaxPreprocessed, mib*(1<<16))
+}
+
 func (p Policy) Cost(size int, elapsed time.Duration) int64 {
 	cpu, mem := p.PerSlot()
 	ms := min(max(elapsed.Milliseconds(), 1), int64(p.Seconds)*1000)
@@ -128,6 +138,9 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 	}
 	if err := j.Validate(true); err != nil {
 		return job.Result{Error: err.Error()}
+	}
+	if j.Streamed() && j.Size() > p.Policy.PreprocessedLimit() {
+		return job.Result{Error: "preprocessed input exceeds slot budget"}
 	}
 	// Check pressure again during execution. An unavailable sensor fails closed.
 	check := newProbe(p.Policy)

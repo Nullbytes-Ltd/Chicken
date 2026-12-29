@@ -142,5 +142,6 @@ func clang(compiler string, args []string, cpp bool) (bool, error) {
 	if err != nil || !ok {
 		return false, err
 	}
-	return dispatch(j, plan.out)
+	defer j.Close()
+	return dispatch(j.Job, plan.out)
 }
