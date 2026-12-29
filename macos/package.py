@@ -1,5 +1,6 @@
 """Generate the private bundle metadata and a pinned local SDK configuration."""
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import shutil
@@ -50,6 +51,14 @@ cmake = Path(shutil.which("cmake")).resolve()
 ninja = Path(shutil.which("ninja")).resolve()
 tools = dict(CC=cc, CXX=cc.with_name("clang++"), CMAKE=cmake, NINJA=ninja,
              RUSTC=rust / "bin/rustc", CARGO=rust / "bin/cargo")
+# Only the project bundle contains the bridge. Resolve fixed tool paths at
+# packaging time. Cargo config and guest environment variables cannot set them.
+archiver = Path(run("xcrun", "--find", "libtool")).resolve()
+if not archiver.is_file() or not archiver.is_relative_to(cc.resolve().parent.parent):
+    raise SystemExit("use Apple libtool from the selected Clang toolchain")
+native = project / "Resources/Native.json"
+native.write_text(json.dumps(dict(clang=str(cc), clangxx=str(tools["CXX"]),
+                                  libtool=str(archiver), sdk=str(sdk))))
 digest = hashlib.sha256()
 for key, path in tools.items():
     if not path.is_file():
@@ -62,6 +71,7 @@ for command in (["uname", "-m"], ["sw_vers", "-productVersion"],
                 [tools["RUSTC"], "-vV"], [cc, "--version"]):
     digest.update(run(*command).encode())
 for path in ("macos/Runner.m", "macos/Broker.m", "sandbox/provider.cmake",
+             archiver, project / "Resources/cc.rs",
              svc / "MacOS/worker", project / "MacOS/launcher", project / "MacOS/cargo-runner"):
     digest.update(Path(path).read_bytes())
 for path in sorted(wasi.glob("*.rlib")):

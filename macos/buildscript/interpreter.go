@@ -69,12 +69,17 @@ func interpret(ctx context.Context) error {
 		return errors.New("unable to read bounded build-script module")
 	}
 
-	// No JIT, ambient filesystem, socket imports, subprocesses or inherited
+	// No JIT, ambient filesystem, socket imports, process API or inherited
 	// descriptors. The outer XPC process group still accounts for this helper.
 	cfg := wazero.NewRuntimeConfigInterpreter().WithMemoryLimitPages(2048).WithCloseOnContextDone(true)
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
 	defer rt.Close(ctx)
 	if _, err = wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+		return err
+	}
+	bridge := nativeBridge{scratch: scratch, src: src, dst: dst, manifest: manifest, out: out}
+	if _, err = rt.NewHostModuleBuilder("chicken_cc_v1").NewFunctionBuilder().
+		WithFunc(bridge.archive).Export("archive").Instantiate(ctx); err != nil {
 		return err
 	}
 	mounts := wazero.NewFSConfig().WithFSMount(src.FS(), ".").WithFSMount(src.FS(), manifest)

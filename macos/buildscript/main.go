@@ -47,6 +47,9 @@ func run(args []string) error {
 		if value(flags, "--crate-type") == "bin" {
 			return compileScript(compiler, flags)
 		}
+		if isRegistryCC(flags) {
+			return compileCCAdapter(compiler, flags)
+		}
 		return invoke(compiler, wasmFlags(flags))
 	}
 	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" && value(flags, "--target") != "" {

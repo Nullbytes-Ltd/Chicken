@@ -110,6 +110,7 @@ test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 if [[ $(uname -s) == Darwin ]]; then
   source test/macos-cargo.sh
+  source test/macos-cc.sh
 fi
 source test/dependencies.sh
 if [[ $(uname -s) == Darwin ]]; then
