@@ -22,6 +22,8 @@ bin/chicken capabilities
 
 **Strict stays on by default.** Native macOS can sample process-group resource use but cannot enforce all Strict ceilings. Builds and agent startup remain disabled until the local owner explicitly approves Trusted mode. Read the [macOS guide](docs/macos.md#owner-approval-and-revocation) for the limits, approval command and revocation procedure.
 
+The [Cargo example with C and C++](examples/cargo-cc) uses `cc::Build` from a sandboxed `build.rs`. See the [supported macOS options](docs/macos.md#native-c-and-c-dependencies) for the API subset and limits.
+
 ### Windows x64
 
 Run PowerShell as a standard user from the checkout with Go, Git and Windows tar available. The [Windows guide](docs/windows.md) covers SDK installation, agent setup and limits. Both the initiator and the agent run natively. No Linux VM, WSL, Docker or Podman is required.

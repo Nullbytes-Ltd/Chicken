@@ -73,9 +73,57 @@ Cargo still controls when a script runs and how its [build instructions](https:/
 
 Each script runs in the signed `cargo-runner` helper of the project XPC service. It interprets WebAssembly using [wazero](https://pkg.go.dev/github.com/tetratelabs/wazero), with 128 MiB of linear memory per script and a 16 MiB module size limit. The enclosing process group's budgets, deadline and cancellation still apply. The guest can read the package, write generated files under `OUT_DIR`, and use Cargo's package, feature and target variables. It receives no network, shell, native process launcher, download relay or signing permission.
 
-Use `TARGET` and `CARGO_CFG_TARGET_OS` for the native target. A script's own `cfg!` describes WASI. Scripts that depend on native libraries, external commands such as `cc` or `git`, or files outside their package are unsupported. Native procedural macros are unsupported in this adapter. Errors stop the build without a native retry. CMake execution probes are unchanged.
+Use `TARGET` and `CARGO_CFG_TARGET_OS` for the native target. A script's own `cfg!` describes WASI. Scripts can request native static libraries through the [`cc::Build` adapter](#native-c-and-c-dependencies). They cannot load native code into the script, launch commands such as `cc` or `git` directly, or read files from sibling packages. Native procedural macros are unsupported in this adapter. Errors stop the build without a native retry. CMake execution probes are unchanged.
 
 For an upgrade, stop builds and agents, install the WASI target for the selected Rust toolchain, then run `make macos` on each Mac. The helper and WASI libraries contribute to the toolchain fingerprint. Existing approval and account policy stay in effect. The installer needs access to its pinned Go modules or a prefilled module cache. Job execution never installs a toolchain.
+
+### Native C and C++ dependencies
+
+Use `cc = "1"` under `[build-dependencies]` in `Cargo.toml`. In `build.rs`, use the regular [`cc::Build` API](https://docs.rs/cc/latest/cc/struct.Build.html). For example, the following calls compile one C and two C++ files.
+
+```rust
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(dir.join("offset.h"), "#define OFFSET 1\n").unwrap();
+
+    cc::Build::new()
+        .include("include")
+        .include(&dir)
+        .define("BASE", "20")
+        .flag_if_supported("-Wall")
+        .file("native/base.c")
+        .std("c11")
+        .compile("base");
+
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .files(["native/double.cpp", "native/answer.cpp"])
+        .compile("answer");
+}
+```
+
+The [example project](../examples/cargo-cc) links both libraries into a Rust binary. After installation and [owner approval](#owner-approval-and-revocation), run these commands from the Chicken checkout. Both binaries print `42`.
+
+```sh
+bin/chicken cargo -o answer examples/cargo-cc
+./answer
+bin/chicken cargo -offline -release -o answer-cached examples/cargo-cc
+./answer-cached
+```
+
+Cargo still resolves, caches and checks the registry dependency. For host-side `cc` 1.x build dependencies, the Rust wrapper compiles Chicken's [WASI adapter](../macos/cc.rs) in place of the crate's library source. It leaves the dependency cache, lockfile, ordinary target crates and local or vendored copies unchanged. The adapter implements a subset of the API. Scripts that depend on missing methods fail at compile time.
+
+- Use `file`, `files`, `include`, `includes` and `define` for package inputs and generated files. Use package-relative paths or absolute paths under `CARGO_MANIFEST_DIR` or `OUT_DIR`. The helper rejects parent traversal and symlinks.
+- Use `.c` for C. With `cpp(true)`, the helper also accepts `.cc`, `.cpp`, `.cxx` and `.C`. `compile` and `try_compile` write `libNAME.a` to `OUT_DIR` and emit Cargo link instructions by default. C++ links Apple's libc++ unless disabled with `cpp_link_stdlib(None)`.
+- `std`, warning, optimization, debug and PIC settings use a [fixed option list](../macos/buildscript/cc.go). Unknown required flags fail. `flag_if_supported` skips options outside this list without running a compiler probe. The selected Apple Clang must understand the remaining options.
+- Custom compilers, archivers, plugins, response files, arbitrary output paths, assembly inputs and command execution are unsupported. The adapter ignores host `CC`, `CXX`, `AR` and flag variables.
+
+The signed project helper on the **initiating Mac** validates each archive request and compiles private copies using the packaged Apple Clang or Clang++ paths, the selected SDK and Apple `libtool -static`. Header lookup is restricted to the staged inputs, SDK and toolchain. The build never sends this work to a remote worker. The script stays in WASI and receives no subprocess handle. The existing project resource policy and deadline apply.
+
+Each script has a budget of 16 archive requests and 64 source compilations in total. Each request accepts at most 32 KiB and 128 fields. Its package and generated files together must fit within 8,192 entries and 48 MiB, including earlier archives. Each resulting archive must fit within 32 MiB. An existing output is never overwritten.
 
 ## Isolation and limits
 

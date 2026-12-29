@@ -48,6 +48,41 @@ sed -i.bak 's/fn main() {/fn main() { check_isolation();/' "$native/build.rs"
 test "$("$tmp/native-cached")" = 42
 echo 'Verified native C and C++ archives, package confinement and offline cc cache reuse'
 
+# A library dependency can carry both native archives through its rlib.
+# The independent Rust dependency is eligible for the authenticated worker.
+mixed="$tmp/mixed"
+mkdir -p "$mixed/src"
+cp -R examples/cargo-cc "$mixed/sys"
+cp -R examples/cargo/arithmetic "$mixed/arithmetic"
+cat > "$mixed/Cargo.toml" <<'EOF'
+[package]
+name = "mixed"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+chicken-native = { path = "sys" }
+arithmetic = { path = "arithmetic" }
+EOF
+cat > "$mixed/sys/src/lib.rs" <<'EOF'
+extern "C" {
+    fn base() -> i32;
+    fn answer(x: i32) -> i32;
+}
+pub fn value() -> i32 {
+    unsafe { answer(base()) }
+}
+EOF
+echo 'fn main() { println!("{}", arithmetic::answer(chicken_native::value())); }' > "$mixed/src/main.rs"
+"$chicken" cargo -offline "${tls[@]}" -workers "$url" -o "$tmp/mixed-demo" "$mixed" 2>&1 | tee "$tmp/mixed.log"
+test "$("$tmp/mixed-demo")" = 42
+test "$(grep -Fc "$url  cargo-rlib  " "$tmp/mixed.log")" = 1
+if grep -F "$url  clang-" "$tmp/mixed.log"; then
+  echo 'Native cc inputs were sent to a remote worker' >&2
+  exit 1
+fi
+echo 'Verified local native dependency with a remote Rust library'
+
 echo '#error expected_C_compile_failure' >> "$native/native/base.c"
 if "$chicken" cargo -offline -o "$tmp/native" "$native" > "$tmp/native-errors" 2>&1; then
   echo 'Invalid C input unexpectedly compiled' >&2
