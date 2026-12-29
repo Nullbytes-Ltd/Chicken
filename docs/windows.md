@@ -26,7 +26,7 @@ Run `init` only once. To upgrade, stop builds and agents, move the previous SDK 
 ./bin/chicken.exe cmake -target demo -o demo-cpp.exe examples/cmake
 ```
 
-Check for `cargo` and `cmake` in `capabilities`. Chicken probes each separately in a fresh Strict sandbox, using an offline Cargo project and a Ninja rule that launches CMake. A failed probe withholds that operation. If you have an older SDK, upgrade it on every participating machine. No administrator prompt or change to the Windows `NUL` device is required.
+Check for `cargo` and `cmake` in `capabilities`. Chicken checks the project shell and private streams inside a fresh Strict sandbox. It then probes Cargo with an offline project and Ninja with a rule that launches CMake. A failed probe withholds that operation. If you have an older SDK, upgrade it on every participating machine. No administrator prompt or change to the Windows `NUL` device is required.
 
 Prepare [mutual TLS identities](hosts.md#connect-a-worker) outside the source tree. Run the first command on the contributing machine and the second on the initiating machine, substituting your private address and certificates.
 
@@ -55,7 +55,39 @@ Rust searches the build script's directory before the parent's `PATH`. For bare 
 
 Cargo checks canonical paths when unpacking crates. If Windows denies a DOS path query on an open handle, the adapter asks the kernel for its normalized name, requires it to be inside the job directory and checks the volume and file ID against a second handle. A failed check stops extraction. Build scripts receive only the stream adapter.
 
-This is stream compatibility. The handles identify as pipes. Overlapped opens and device-specific operations are unsupported. The shell adapter leaves compound commands, escaped or expanded redirects and batch file contents to Windows. Unrelated prebuilt tools, interpreters using their own file APIs and programs invoking the system shell directly can still encounter Windows' device restrictions. Chicken changes no device permissions and never retries a failed build outside LPAC.
+### Batch files and compound commands
+
+The worker adapts literal redirects in staged `.cmd` and `.bat` files. The project shell handles compound `/C` commands the same way. Windows `cmd.exe` runs the result, including groups, `if`, `for`, nested `call`, pipelines and exit codes. For example, this works in a project batch file without changes.
+
+```bat
+@echo off
+for %%F in (a.c b.c) do (
+    clang -E %%F >NUL 2>&1 || exit /b 1
+)
+type NUL >done.txt
+```
+
+- Only exact, literal `NUL` and `NUL:` targets are replaced, including quoted targets. The adapter preserves quoted text, caret-escaped operators, `2>&1` and other destinations such as `NUL.txt`. At the start of a command, `type NUL` and `copy NUL` read the SDK's empty file because these commands inspect their source as a disk file.
+- Adaptation affects the disposable project snapshot, including files used as data. It leaves the checkout and package cache unchanged. Use ASCII or UTF-8 scripts. Files containing zero bytes or invalid UTF-8 pass through. The expanded snapshot must still fit 24 MiB. Chicken rejects rewritten lines over 8,191 bytes. Windows also limits commands [after expansion](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/command-line-string-limitation).
+- A redirect assembled by variable expansion, a script generated or unpacked after staging, or a command sent directly to the system shell can still reach the real device. For these cases use `>"%CHICKEN_NUL%"` or `<"%CHICKEN_NUL%"` explicitly. Keep the environment variable intact.
+
+### Precompiled project tools
+
+For a tool that takes a stream path, pass `%CHICKEN_NUL%` in batch, `"$ENV{CHICKEN_NUL}"` in CMake or `std::env::var_os("CHICKEN_NUL")` in Rust. For example, `clang -E file.c -o "%CHICKEN_NUL%"` discards the preprocessed output. Tools using inherited standard streams also work with the redirects above.
+
+If existing scripts already pass `NUL` to a tool by name, the host owner can register its standalone executable and declare the exact path options. Stop Chicken and use a trusted SHA-256 pin from the tool's publisher. The following example accepts `vendor-codegen -i NUL --output=NUL /log:NUL`.
+
+```powershell
+./scripts/windows-tool.ps1 -Name vendor-codegen -Path 'C:\tools\vendor-codegen.exe' -Sha256 $publisherSha256 -StreamOption @('-i','--output=','/log:')
+```
+
+The installer checks the pin and stages a byte-for-byte copy in the read-only SDK. It refuses existing names and never executes the tool. Install the same extension on participating hosts and compare SDK images. As with the SDK itself, use only redistributable, non-sensitive files. Chicken excludes project `.exe` files from snapshots.
+
+Only project jobs add these launchers to the end of their private `PATH`. The launcher passes the program its original arguments with exact null values replaced only for the declared, case-sensitive options. A trailing `=` or `:` selects a joined value. Other options take a separate argument. Arguments after `--` are left alone. Calling the program by absolute path bypasses this launcher.
+
+Each project has a random [AppContainer-local pipe](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea) with a 32-connection limit. It rejects remote clients, returns EOF on reads and drains output in fixed buffers. A full pool returns `ERROR_PIPE_BUSY`. The worker, launchers and tools share the same LPAC and Job Object limits. No host service receives this output.
+
+**Compatibility boundary** — The stream identifies as a pipe. It cannot provide seeking, device-specific operations or every file creation mode. A binary that hard-codes an internal open of `NUL` and ignores arguments and inherited handles still needs a vendor option or a compatible build on hosts that deny that open. Chicken never changes device permissions, remaps [session-wide DOS device names](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name) for `NUL`, patches a registered binary or retries outside LPAC.
 
 ## Isolation and limits
 
@@ -71,9 +103,11 @@ This is stream compatibility. The handles identify as pipes. Overlapped opens an
 
 ```powershell
 $env:CHICKEN_TEST_SDK = Join-Path $env:APPDATA 'chicken\toolchains\native'
+# Only once on a fresh disposable SDK, to include the precompiled tool test
+./test/windows-stream-tool.ps1
 go test -count=1 -v -run TestWindows ./internal/sandbox
 $env:CHICKEN_TEST_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 
-The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, shell redirection, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
+The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, nested batch scripts, precompiled tool registration, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
