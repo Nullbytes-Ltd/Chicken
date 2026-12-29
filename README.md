@@ -10,9 +10,10 @@ Chicken distributes C, C++ and Rust compilation across spare Linux, Windows and 
 
 ### macOS
 
-Use a non-root account with Go, Xcode or Command Line Tools, Rust, Cargo, CMake, Ninja, Make and Python 3. Build the native CLI and signed XPC service together.
+Use a non-root account with Go 1.25 or newer, Xcode or Command Line Tools, Rust, Cargo, CMake, Ninja, Make and Python 3. Install Rust’s WASI standard library for [sandboxed Cargo build scripts](docs/macos.md#cargo-build-scripts), then build the native CLI and signed XPC services together.
 
 ```sh
+rustup target add wasm32-wasip1
 make macos
 bin/chicken init
 bin/chicken status

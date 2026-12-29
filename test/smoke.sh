@@ -108,6 +108,9 @@ grep -F "$url  clang-ii  " "$tmp/cmake.log"
   -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
 test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
+if [[ $(uname -s) == Darwin ]]; then
+  source test/macos-cargo.sh
+fi
 source test/dependencies.sh
 if [[ $(uname -s) == Darwin ]]; then
   "$chicken" trust -revoke

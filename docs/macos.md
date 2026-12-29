@@ -6,9 +6,10 @@ Both `chicken agent` and the initiating CLI run on macOS. Private [XPC services]
 
 ## Install on each Mac
 
-Use a dedicated non-root account. Start in the Chicken checkout on macOS 13 or later with a native Go toolchain (1.23 or later), Xcode or Command Line Tools with a macOS SDK, Make, Python 3, Rust with Cargo, CMake 3.24 or newer and Ninja. Select the same architecture and toolchain versions on each Mac. Install the Rust toolchain in a dedicated directory, for example with rustup. Keep private files out of SDK directories.
+Use a dedicated non-root account. Start in the Chicken checkout on macOS 13 or later with a native Go toolchain (1.25 or later), Xcode or Command Line Tools with a macOS SDK, Make, Python 3, Rust with Cargo, CMake 3.24 or newer and Ninja. Select the same architecture and toolchain versions on each Mac. Install the Rust toolchain in a dedicated directory, for example with rustup. Keep private files out of SDK directories.
 
 ```sh
+rustup target add wasm32-wasip1
 make macos
 bin/chicken init
 bin/chicken status
@@ -43,7 +44,7 @@ Apple Clang and the selected SDK handle C and C++. Rust uses the native `rustc` 
 
 ```sh
 bin/chicken build -o answer examples/cpp/main.cpp examples/cpp/answer.cpp
-bin/chicken cargo -o rust-demo examples/rust
+bin/chicken cargo -features double -o rust-demo examples/cargo
 bin/chicken cmake -target demo -o demo examples/cmake
 ```
 
@@ -66,7 +67,15 @@ bin/chicken build -workers https://10.0.0.8:7443 \
 
 A project build occupies a local slot. A loopback agent compiling units for that project needs a second free slot. Keep certificates, caches and secrets outside the source snapshot.
 
-**Native build scripts** may fail with "Operation not permitted" on macOS, including the build script in `examples/cargo`. The system can deny execution of freshly generated programs inside the container. This affects some Cargo packages, procedural macros and CMake projects with execution probes. Chicken stops on denial. It never runs those programs on the host. The `examples/rust` Cargo project and standalone Rust inputs work without custom build scripts.
+## Cargo build scripts
+
+Cargo still controls when a script runs and how its [build instructions](https://doc.rust-lang.org/cargo/reference/build-scripts.html) affect later compilation. The project sandbox uses Rust's [wasm32-wasip1 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip1.html) for build scripts and their Rust build dependencies. The final library or executable targets the native Mac. This separation also applies to distributed builds. No build script goes to a remote worker.
+
+Each script runs in the signed `cargo-runner` helper of the project XPC service. It interprets WebAssembly using [wazero](https://pkg.go.dev/github.com/tetratelabs/wazero), with 128 MiB of linear memory per script and a 16 MiB module size limit. The enclosing process group's budgets, deadline and cancellation still apply. The guest can read the package, write generated files under `OUT_DIR`, and use Cargo's package, feature and target variables. It receives no network, shell, native process launcher, download relay or signing permission.
+
+Use `TARGET` and `CARGO_CFG_TARGET_OS` for the native target. A script's own `cfg!` describes WASI. Scripts that depend on native libraries, external commands such as `cc` or `git`, or files outside their package are unsupported. Native procedural macros are unsupported in this adapter. Errors stop the build without a native retry. CMake execution probes are unchanged.
+
+For an upgrade, stop builds and agents, install the WASI target for the selected Rust toolchain, then run `make macos` on each Mac. The helper and WASI libraries contribute to the toolchain fingerprint. Existing approval and account policy stay in effect. The installer needs access to its pinned Go modules or a prefilled module cache. Job execution never installs a toolchain.
 
 ## Isolation and limits
 
