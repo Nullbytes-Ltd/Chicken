@@ -145,6 +145,9 @@ func cargo(o job.Options) (string, error) {
 		args = append(args, "--features", o.Features)
 	}
 	cmd := tool("cargo", args...)
+	if _, err := os.Stat(job.RelaySocket); err == nil {
+		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER=/usr/local/bin/launcher")
+	}
 	cmd.Stdout = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -211,6 +214,9 @@ func cmake(o job.Options) (string, error) {
 	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"}
 	for _, def := range o.Defines {
 		args = append(args, "-D"+def)
+	}
+	if _, err := os.Stat(job.RelaySocket); err == nil {
+		args = append(args, "-DCMAKE_C_COMPILER_LAUNCHER=/usr/local/bin/launcher", "-DCMAKE_CXX_COMPILER_LAUNCHER=/usr/local/bin/launcher")
 	}
 	if err := tool("cmake", args...).Run(); err != nil {
 		return "", fmt.Errorf("CMake configuration: %w", err)

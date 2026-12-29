@@ -147,11 +147,9 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		for _, lane := range lanes {
-			if lane.Name != "local" {
-				return errors.New("project dispatch needs an enabled compiler launcher")
-			}
-		}
+		relay, report := build.Dispatch(lanes, os.Stderr)
+		r.Relay = relay
+		defer report()
 		return build.Project(ctx, j, output, local, os.Stderr)
 	}
 	if opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {

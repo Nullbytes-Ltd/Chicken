@@ -52,6 +52,9 @@ func run() error {
 		return err
 	}
 	for _, f := range j.Files {
+		if err = os.MkdirAll(filepath.Dir(f.Name), 0700); err != nil {
+			return err
+		}
 		if err = os.WriteFile(f.Name, f.Data, 0600); err != nil {
 			return err
 		}
@@ -65,6 +68,9 @@ func run() error {
 		j.Input = job.File{Name: "start.rs", Data: []byte("fn main() -> impl std::process::Termination { chicken_entry::__chicken_main() }")}
 	}
 	if j.Input.Name != "" {
+		if err = os.MkdirAll(filepath.Dir(j.Input.Name), 0700); err != nil {
+			return err
+		}
 		if err = os.WriteFile(j.Input.Name, j.Input.Data, 0600); err != nil {
 			return err
 		}
@@ -93,6 +99,17 @@ func run() error {
 func command(j job.Job) []string {
 	var args []string
 	switch j.Kind {
+	case job.PreC, job.PreCPP:
+		driver := "/usr/bin/clang"
+		if j.Kind == job.PreCPP {
+			driver += "++"
+		}
+		args = append([]string{driver}, j.Flags...)
+		args = append(args, "-c", j.Input.Name)
+	case job.CargoLib:
+		args = []string{"/usr/bin/rustc", "--edition=" + j.Edition, "--crate-type=rlib", "--crate-name", j.CrateName}
+		args = append(args, j.Flags...)
+		args = append(args, j.Input.Name)
 	case job.C, job.CPP:
 		args = []string{"/usr/bin/clang", "-std=c17"}
 		if j.Kind == job.CPP {

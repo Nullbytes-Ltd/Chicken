@@ -18,6 +18,7 @@ import (
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
+	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
 )
 
 const imageTag = "localhost/chicken:1"
@@ -27,6 +28,7 @@ var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 type Runtime struct {
 	ID     string
 	Policy pool.Policy
+	Relay  remote.Runner
 	path   string
 }
 
@@ -116,7 +118,18 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, err
 	if j.IsProject() {
 		// Native build systems need to execute probes and build scripts.
 		// The separate executable scratch mount only exists on the initiator.
-		args = append(args[:len(args)-3], "--tmpfs=/build:rw,nosuid,nodev,exec,size=384m,mode=1777", r.ID, args[len(args)-2], args[len(args)-1], "project")
+		extra := []string{"--tmpfs=/build:rw,nosuid,nodev,exec,size=384m,mode=1777"}
+		if r.Relay != nil {
+			relayDir, closeRelay, err := remote.ListenRelay(ctx, dir, j.Project.Jobs, r.Relay)
+			if err != nil {
+				return nil, err
+			}
+			defer closeRelay()
+			extra = append(extra, "--volume="+relayDir+":"+job.RelayDir+":ro,Z")
+		}
+		n := len(args) - 3
+		args = append(append(args[:n:n], extra...), args[n:]...)
+		args = append(args, "project")
 	}
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.WaitDelay = 2 * time.Second

@@ -7,6 +7,7 @@ build:
 
 image:
 	CGO_ENABLED=0 $(GO) build -trimpath -o sandbox/worker ./cmd/worker
+	CGO_ENABLED=0 $(GO) build -trimpath -o sandbox/launcher ./cmd/launcher
 	podman build -t $(IMAGE) sandbox
 
 test:

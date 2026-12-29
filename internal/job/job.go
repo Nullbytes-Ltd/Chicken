@@ -33,10 +33,13 @@ type File struct {
 }
 
 type Job struct {
-	Kind    string   `json:"kind"`
-	Input   File     `json:"input"`
-	Files   []File   `json:"files,omitempty"`
-	Project *Options `json:"project,omitempty"`
+	Kind      string   `json:"kind"`
+	Input     File     `json:"input"`
+	Files     []File   `json:"files,omitempty"`
+	Project   *Options `json:"project,omitempty"`
+	Flags     []string `json:"flags,omitempty"`
+	CrateName string   `json:"crate_name,omitempty"`
+	Edition   string   `json:"edition,omitempty"`
 }
 
 type Request struct {
@@ -92,6 +95,9 @@ func (j Job) Size() int {
 // Validate allows link jobs only on the initiating machine. No paths, argv,
 // environment variables or shell fragments are accepted from a caller.
 func (j Job) Validate(local bool) error {
+	if !j.IsUnit() && (len(j.Flags) > 0 || j.CrateName != "" || j.Edition != "") {
+		return errors.New("unexpected compiler options")
+	}
 	if j.IsProject() || j.Project != nil {
 		if !local || !j.IsProject() || j.Project == nil {
 			return errors.New("project builds are local only")
@@ -100,6 +106,9 @@ func (j Job) Validate(local bool) error {
 	}
 	if len(j.Files) > MaxFiles {
 		return errors.New("too many files")
+	}
+	if j.IsUnit() {
+		return j.validateUnit()
 	}
 	max := MaxInput
 	var primary, extra *regexp.Regexp

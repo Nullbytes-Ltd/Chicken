@@ -66,5 +66,16 @@ test "$("$tmp/cpp")" = 42
 test "$("$tmp/rust")" = 42
 "$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/hello" examples/rust/hello.rs
 test "$("$tmp/hello")" = 'Hello from Chicken!'
+
+# Prove an actual remote compiler invocation for each supported language.
+"$chicken" cmake "${tls[@]}" -workers "$url" -release -target demo \
+  -o "$tmp/cmake-remote" examples/cmake 2>&1 | tee "$tmp/cmake.log"
+test "$("$tmp/cmake-remote")" = 42
+grep -F "$url  clang-i  " "$tmp/cmake.log"
+grep -F "$url  clang-ii  " "$tmp/cmake.log"
+"$chicken" cargo "${tls[@]}" -workers "$url" -features double -target chicken-demo \
+  -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
+test "$("$tmp/cargo-remote")" = 42
+grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 "$chicken" status
-echo "Passed local and hybrid C, remote C++, remote Rust library and standalone Rust builds."
+echo "Passed explicit sources, Cargo workspaces and CMake targets with local and remote workers."
