@@ -1,0 +1,138 @@
+// Package sandbox is the sole host-side execution path.
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
+)
+
+const imageTag = "localhost/chicken:1"
+
+var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type Runtime struct {
+	ID     string
+	Policy pool.Policy
+	path   string
+}
+
+func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
+	if runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getuid() <= 0 {
+		return nil, errors.New("use a non-root account on Linux")
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	path, err := exec.LookPath("podman")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	info, err := exec.CommandContext(ctx, path, "--remote=false", "info", "--format", "json").Output()
+	if err != nil {
+		return nil, fmt.Errorf("podman info: %w", err)
+	}
+	var probe struct {
+		Host struct {
+			Security      struct{ Rootless bool }
+			CgroupVersion string
+		}
+	}
+	if err = json.Unmarshal(info, &probe); err != nil || !probe.Host.Security.Rootless || probe.Host.CgroupVersion != "v2" {
+		return nil, errors.New("require local rootless Podman with cgroup v2")
+	}
+	id, err := exec.CommandContext(ctx, path, "--remote=false", "image", "inspect", "--format", "{{.Id}}", imageTag).Output()
+	if err != nil {
+		return nil, fmt.Errorf("build %s with make image first: %w", imageTag, err)
+	}
+	digest := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
+	if !imageID.MatchString(digest) {
+		return nil, errors.New("invalid local image ID")
+	}
+	return &Runtime{ID: digest, path: path, Policy: p}, nil
+}
+
+func (r *Runtime) args(slot int, cid string) []string {
+	cpu, mem := r.Policy.PerSlot()
+	return []string{
+		"--remote=false", "run", "--rm", "--interactive", "--pull=never", "--log-driver=none",
+		"--name=chicken-slot-" + strconv.Itoa(slot), "--cidfile=" + cid,
+		"--user=65534:65534", "--network=none", "--http-proxy=false", "--no-hosts",
+		"--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",
+		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--cgroupns=private",
+		"--pids-limit=64", "--cpu-shares=16", "--cpu-period=100000", "--cpu-quota=" + strconv.Itoa(cpu*100),
+		fmt.Sprintf("--memory=%dm", mem), fmt.Sprintf("--memory-swap=%dm", mem+16),
+		"--timeout=" + strconv.Itoa(r.Policy.Seconds), "--stop-timeout=1",
+		r.ID, strconv.Itoa(cpu), strconv.Itoa(mem),
+	}
+}
+
+type capped struct {
+	bytes.Buffer
+	remaining int
+	overflow  bool
+}
+
+// Keep draining after the cap. A chatty compiler cannot grow host logs.
+func (w *capped) Write(b []byte) (int, error) {
+	n := min(len(b), w.remaining)
+	w.Buffer.Write(b[:n])
+	w.remaining -= n
+	if n < len(b) {
+		w.overflow = true
+	}
+	return len(b), nil
+}
+
+func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, error) {
+	data, err := json.Marshal(j)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "chicken-cid-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	cid := filepath.Join(dir, "container")
+	cmd := exec.CommandContext(ctx, r.path, r.args(slot, cid)...)
+	cmd.WaitDelay = 2 * time.Second
+	var logbuf = capped{remaining: job.MaxLog}
+	var artifact = capped{remaining: j.OutputLimit()}
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = &artifact
+	cmd.Stderr = &logbuf
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		// Kill only our own container. The runtime deadline and unique slot
+		// name still bound it if the podman client or agent dies abruptly.
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if raw, e := os.ReadFile(cid); e == nil && imageID.MatchString(strings.TrimSpace(string(raw))) {
+			_ = exec.CommandContext(cleanup, r.path, "--remote=false", "rm", "--ignore", "--force", strings.TrimSpace(string(raw))).Run()
+		}
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %w: %s", err, strings.TrimSpace(logbuf.String()))
+	}
+	if artifact.overflow {
+		return nil, errors.New("oversize artifact")
+	}
+	return artifact.Bytes(), nil
+}

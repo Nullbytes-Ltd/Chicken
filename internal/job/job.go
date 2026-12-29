@@ -1,0 +1,156 @@
+// Package job defines the only operations understood by the sandbox.
+package job
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+)
+
+const (
+	MaxInput  = 2 << 20
+	MaxObject = 8 << 20
+	MaxLink   = 32 << 20
+	MaxFiles  = 64
+	MaxWire   = 3 << 20
+	MaxLog    = 16 << 10
+	C         = "c"
+	CPP       = "cpp"
+	Lib       = "rust-lib"
+	Entry     = "rust-entry"
+	Link      = "link"
+	RustLink  = "rust-link"
+	RustStart = "rust-start"
+)
+
+type File struct {
+	Name string `json:"name"`
+	Data []byte `json:"data"`
+}
+
+type Job struct {
+	Kind  string `json:"kind"`
+	Input File   `json:"input"`
+	Files []File `json:"files,omitempty"`
+}
+
+type Request struct {
+	Image string `json:"image"`
+	Job   Job    `json:"job"`
+}
+
+type Result struct {
+	Data    []byte `json:"data,omitempty"`
+	Credits int64  `json:"credits"`
+	Error   string `json:"error,omitempty"`
+}
+
+func Decode(data []byte, out any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+func Read(r io.Reader, limit int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(b) > limit {
+		return nil, errors.New("size limit exceeded")
+	}
+	return b, err
+}
+
+var (
+	cName    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.c$`)
+	cppName  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.(cpp|cc|cxx)$`)
+	header   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.(h|hh|hpp|hxx)$`)
+	rustName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,62}\.rs$`)
+	object   = regexp.MustCompile(`^unit[0-9]{1,3}\.o$`)
+	rlib     = regexp.MustCompile(`^lib[a-zA-Z][a-zA-Z0-9_]{0,62}\.rlib$`)
+)
+
+func Header(name string) bool { return header.MatchString(name) }
+
+func (j Job) Size() int {
+	n := len(j.Input.Data)
+	for _, f := range j.Files {
+		n += len(f.Data)
+	}
+	return n
+}
+
+// Validate allows link jobs only on the initiating machine. No paths, argv,
+// environment variables or shell fragments are accepted from a caller.
+func (j Job) Validate(local bool) error {
+	if len(j.Files) > MaxFiles {
+		return errors.New("too many files")
+	}
+	max := MaxInput
+	var primary, extra *regexp.Regexp
+	switch j.Kind {
+	case C:
+		primary, extra = cName, header
+	case CPP:
+		primary, extra = cppName, header
+	case Lib, Entry:
+		primary = rustName
+	case Link, RustLink, RustStart:
+		if !local {
+			return errors.New("remote linking is disabled")
+		}
+		max = MaxLink
+		if len(j.Files) == 0 {
+			return errors.New("missing inputs for linker")
+		}
+		switch j.Kind {
+		case Link:
+			extra = object
+		case RustLink:
+			primary, extra = rustName, rlib
+		case RustStart:
+			extra = rlib
+			if len(j.Files) != 1 || j.Files[0].Name != "libchicken_entry.rlib" {
+				return errors.New("invalid entry crate")
+			}
+		}
+	default:
+		return errors.New("unknown operation")
+	}
+	if j.Size() > max {
+		return fmt.Errorf("job exceeds %d bytes", max)
+	}
+	if primary == nil {
+		if j.Input.Name != "" || len(j.Input.Data) != 0 {
+			return errors.New("unexpected source")
+		}
+	} else if !primary.MatchString(j.Input.Name) || len(j.Input.Data) > MaxInput {
+		return errors.New("invalid source name or size")
+	}
+	seen := map[string]bool{}
+	for _, f := range j.Files {
+		if extra == nil || !extra.MatchString(f.Name) || seen[f.Name] || len(f.Data) > MaxObject {
+			return errors.New("invalid or duplicate auxiliary file")
+		}
+		seen[f.Name] = true
+	}
+	return nil
+}
+
+func Crate(name string) string { return strings.TrimSuffix(name, ".rs") }
+
+func (j Job) OutputLimit() int {
+	switch j.Kind {
+	case Link, RustLink, RustStart:
+		return MaxLink
+	}
+	return MaxObject
+}

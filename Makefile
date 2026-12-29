@@ -1,0 +1,17 @@
+GO ?= go
+IMAGE := localhost/chicken:1
+
+.PHONY: build image test smoke
+build:
+	$(GO) build -trimpath -o bin/chicken ./cmd/chicken
+
+image:
+	CGO_ENABLED=0 $(GO) build -trimpath -o sandbox/worker ./cmd/worker
+	podman build -t $(IMAGE) sandbox
+
+test:
+	$(GO) vet ./...
+	$(GO) test -race ./...
+
+smoke: build image
+	bash test/smoke.sh

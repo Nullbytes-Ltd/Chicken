@@ -1,0 +1,16 @@
+/bin/
+/chicken
+/a.out
+*.pem
+*.key
+*.crt
+*.csr
+*.srl
+*.tar
+*.test
+*.exe
+*.out
+.env
+.idea/
+.vscode/
+/sandbox/worker

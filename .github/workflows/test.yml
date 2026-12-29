@@ -1,0 +1,28 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Static checks and race tests
+        run: make test
+      - name: Check rootless runtime
+        run: |
+          id
+          podman version
+          podman info --format json | jq '.host | {security, cgroupVersion, cgroupControllers}'
+      - name: Build compiler image
+        run: make image
+      - name: Verify the kernel limits and compile a C object
+        run: CHICKEN_INTEGRATION=1 go test -count=1 -v ./internal/sandbox
