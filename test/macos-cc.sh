@@ -78,8 +78,26 @@ echo 'fn main() { println!("{}", arithmetic::answer(chicken_native::value())); }
 test "$("$tmp/mixed-demo")" = 42
 test "$(grep -Fc "$url  cargo-rlib  " "$tmp/mixed.log")" = 1
 test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/mixed.log")" = 1
-test "$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")" = 2
+# Apple libc++ header expansion varies with the selected Xcode release.
+# Count both distributed and explicitly oversized C++ units.
+cpp_count=$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")
+if [[ "$cpp_count" = 1 ]]; then
+  grep -F '1 preprocessed unit(s) exceeded 2 MiB' "$tmp/mixed.log"
+else
+  test "$cpp_count" = 2
+fi
 echo 'Verified remote C, C++ and Rust objects with local Cargo linking'
+
+# A semantic error passes preprocessing. The agent must report it once,
+# with no local retry, archive publication or replacement of the binary.
+echo 'int broken(void) { return expected_remote_failure; }' >> "$mixed/sys/native/base.c"
+if "$chicken" cargo -offline "${tls[@]}" -workers "$url" -o "$tmp/mixed-demo" "$mixed" > "$tmp/mixed-failed" 2>&1; then
+  echo 'Invalid remote C input unexpectedly compiled' >&2
+  exit 1
+fi
+grep -F expected_remote_failure "$tmp/mixed-failed" || { cat "$tmp/mixed-failed"; exit 1; }
+test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/mixed-failed")" = 1
+test "$("$tmp/mixed-demo")" = 42
 
 echo '#error expected_C_compile_failure' >> "$native/native/base.c"
 if "$chicken" cargo -offline -o "$tmp/native" "$native" > "$tmp/native-errors" 2>&1; then

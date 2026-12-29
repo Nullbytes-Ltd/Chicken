@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
@@ -73,7 +74,7 @@ func (b *nativeBridge) compile(ctx context.Context, t nativeTools, r nativeReque
 	}
 	base = append(base, flags...)
 	archive := filepath.Join(dir, "archive.a")
-	pack := []string{"-static", "-o", archive}
+	objects := make([]string, len(r.files))
 	sources := make([]string, len(r.files))
 	for i, src := range r.files {
 		path := filepath.Join(dir, src)
@@ -81,9 +82,9 @@ func (b *nativeBridge) compile(ctx context.Context, t nativeTools, r nativeReque
 			return errors.New("missing native source file")
 		}
 		sources[i] = path
-		pack = append(pack, filepath.Join(dir, strconv.Itoa(i)+".o"))
+		objects[i] = filepath.Join(dir, strconv.Itoa(i)+".o")
 	}
-	plan := nativePlan{dir: dir, compiler: compiler, args: base, flags: flags, cpp: r.cpp}
+	plan := nativePlan{dir: dir, compiler: compiler, args: base[:len(base):len(base)], flags: flags, cpp: r.cpp}
 	lanes := 1
 	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
 		plan.dispatch = relay.Compile
@@ -93,10 +94,11 @@ func (b *nativeBridge) compile(ctx context.Context, t nativeTools, r nativeReque
 		}
 	}
 	if err := compileUnits(ctx, len(sources), lanes, func(ctx context.Context, i int) error {
-		return plan.unit(ctx, sources[i], pack[3+i])
+		return plan.unit(ctx, sources[i], objects[i])
 	}); err != nil {
 		return err
 	}
+	pack := append([]string{"-static", "-o", archive}, objects...)
 	if err := runTool(ctx, dir, t.Libtool, pack); err != nil {
 		return err
 	}
@@ -109,11 +111,16 @@ func compileUnits(ctx context.Context, count, lanes int, unit func(context.Conte
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var wg sync.WaitGroup
-	for lane := 0; lane < min(lanes, count); lane++ {
+	var next atomic.Int32
+	for range min(lanes, count) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := lane; i < count && ctx.Err() == nil; i += lanes {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= count {
+					return
+				}
 				if err := unit(ctx, i); err != nil {
 					cancel(err)
 					return
@@ -137,11 +144,11 @@ func (p *nativePlan) unit(ctx context.Context, src, obj string) error {
 	// Keep local Clang processes serial within this Cargo job, even while
 	// multiple workers compile earlier preprocessed units.
 	if p.dispatch != nil {
-		cmd := toolCommand(ctx, p.dir, p.compiler, append(p.args[:len(p.args):len(p.args)], "-E", "-o", "-", src))
+		cmd := toolCommand(ctx, p.dir, p.compiler, append(p.args, "-E", "-fminimize-whitespace", "-o", "-", src))
 		var log toolLog
 		cmd.Stderr = &log
 		p.local.Lock()
-		j, ok, err := relay.Preprocess(cmd, p.cpp, p.flags)
+		j, ok, err := relay.Preprocess(ctx, cmd, p.cpp, p.flags)
 		p.local.Unlock()
 		if err != nil {
 			return fmt.Errorf("preprocess %s: %w: %s", filepath.Base(src), err, log)
@@ -161,7 +168,7 @@ func (p *nativePlan) unit(ctx context.Context, src, obj string) error {
 	}
 	p.local.Lock()
 	defer p.local.Unlock()
-	return runTool(ctx, p.dir, p.compiler, append(p.args[:len(p.args):len(p.args)], "-c", "-o", obj, src))
+	return runTool(ctx, p.dir, p.compiler, append(p.args, "-c", "-o", obj, src))
 }
 
 // Only thin, native object files belong in the static archive. Keep

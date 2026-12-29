@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,7 +138,7 @@ func clang(compiler string, args []string, cpp bool) (bool, error) {
 	cmd := exec.Command(compiler, plan.preprocess...)
 	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
-	j, ok, err := relay.Preprocess(cmd, cpp, plan.flags)
+	j, ok, err := relay.Preprocess(context.Background(), cmd, cpp, plan.flags)
 	if err != nil || !ok {
 		return false, err
 	}

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
@@ -39,8 +41,18 @@ func ListenRelay(ctx context.Context, parent string, count int, run Runner, down
 func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, downloads http.Handler) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	mux := http.NewServeMux()
+	var oversized atomic.Uint64
 	if run != nil {
 		mux.Handle("/compile", relayHandler(run))
+		// This local-only counter accepts no payload or worker operation.
+		mux.HandleFunc("POST /oversize", func(w http.ResponseWriter, r *http.Request) {
+			if r.ContentLength != 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			oversized.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		})
 	}
 	if downloads != nil {
 		mux.Handle("/deps", downloads)
@@ -51,8 +63,40 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 		Handler: mux,
 	}
 	s.SetKeepAlivesEnabled(false)
-	go s.Serve(limitedListener{l, make(chan struct{}, count+1)})
-	return func() { cancel(); s.Close(); l.Close() }
+	go s.Serve(projectListener{l, ctx, make(chan struct{}, count+1)})
+	return func() {
+		cancel()
+		s.Close()
+		l.Close()
+		if n := oversized.Load(); n > 0 {
+			fmt.Fprintf(os.Stderr, "local  %d preprocessed unit(s) exceeded %d MiB and stayed on the initiator\n", n, job.MaxInput>>20)
+		}
+	}
+}
+
+// Cargo may run several scripts and rustc wrappers at once. Leave excess
+// connections in the private listener's backlog rather than resetting a
+// valid request when all project slots are busy. Public TLS listeners
+// continue to reject excess connections before the handshake.
+type projectListener struct {
+	net.Listener
+	ctx     context.Context
+	permits chan struct{}
+}
+
+func (l projectListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.ctx.Done():
+		return nil, net.ErrClosed
+	case l.permits <- struct{}{}:
+	}
+	release := func() { <-l.permits }
+	c, err := l.Listener.Accept()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &limitedConn{Conn: c, release: release}, nil
 }
 
 func relayHandler(run Runner) http.Handler {

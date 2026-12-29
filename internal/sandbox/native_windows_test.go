@@ -137,3 +137,43 @@ func TestWindowsProjects(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsCargoCC(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	cache, err := deps.Open(t.TempDir(), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	j := job.Job{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Name: "Cargo.toml", Data: []byte("[package]\nname=\"native-demo\"\nversion=\"1.0.0\"\nedition=\"2021\"\n[build-dependencies]\ncc=\"1\"\n")},
+		{Name: "build.rs", Data: []byte(`fn main() {
+			cc::Build::new().file("a.c").compile("first");
+			cc::Build::new().cpp(true).cpp_link_stdlib(None).file("b.cpp").compile("second");
+		}`)},
+		{Name: "a.c", Data: []byte("int first(void){return 21;}")},
+		{Name: "b.cpp", Data: []byte(`extern "C" int second(int x){return x*2;}`)},
+		{Name: "src/main.rs", Data: []byte(`extern "C" {fn first()->i32; fn second(x:i32)->i32;}
+			fn main(){assert_eq!(unsafe{second(first())},42);}`)},
+	}}
+	var c, cpp atomic.Int32
+	data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: cache, Relay: func(ctx context.Context, u job.Job) job.Result {
+		switch u.Kind {
+		case job.PreC:
+			c.Add(1)
+		case job.PreCPP:
+			cpp.Add(1)
+		}
+		// Choose a local lane. This still requires the cc wrappers to
+		// preprocess and submit both units through the private pipe.
+		return job.Result{}
+	}})
+	if err != nil || c.Load() != 1 || cpp.Load() != 1 || !bytes.HasPrefix(data, []byte("MZ")) {
+		t.Fatalf("Windows cc dispatch: C=%d C++=%d error=%v", c.Load(), cpp.Load(), err)
+	}
+}

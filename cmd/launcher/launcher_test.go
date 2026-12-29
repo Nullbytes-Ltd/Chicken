@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,46 @@ func TestClangPlan(t *testing.T) {
 		if _, ok = planClang(append(args, extra)); ok {
 			t.Errorf("did not keep %s local", extra)
 		}
+	}
+}
+
+func TestCargoCC(t *testing.T) {
+	t.Setenv("CHICKEN_SDK", filepath.Join(t.TempDir(), "SDK with spaces"))
+	for _, name := range []string{"clang", "clang++"} {
+		suffix := ""
+		if runtime.GOOS == "windows" {
+			suffix = ".exe"
+		}
+		driver, ok := cargoCompiler(filepath.Join("bin", "chicken-"+name+suffix))
+		if !ok || filepath.Base(driver) != name+suffix {
+			t.Fatal(driver)
+		}
+	}
+	for _, name := range []string{"launcher", "chicken-sh", "chicken-rust-link.exe", "chicken-clang-cl"} {
+		if _, ok := cargoCompiler(name); ok {
+			t.Fatal(name)
+		}
+	}
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	abi := map[string]string{"linux": "-unknown-linux-gnu", "windows": "-pc-windows-gnu"}[runtime.GOOS]
+	if abi == "" || arch == "" {
+		return
+	}
+	t.Setenv("HOST", arch+abi)
+	t.Setenv("TARGET", arch+abi)
+	args := []string{"-O0", "-ffunction-sections", "-fdata-sections", "-fPIC", "-gdwarf-4", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "--target=" + arch + abi, "-I", "generated", "-DBASE=20", "-std=c++17", "-o", "native.o", "-c", "source.cpp"}
+	p, ok := planClang(args)
+	if !ok || p.out != "native.o" || len(p.flags) != 8 || !slices.Contains(p.preprocess, "generated") {
+		t.Fatal(p)
+	}
+	for _, flag := range p.flags {
+		if strings.HasPrefix(flag, "--target") || strings.HasPrefix(flag, "-D") || strings.HasPrefix(flag, "-I") {
+			t.Fatal(flag)
+		}
+	}
+	t.Setenv("TARGET", "wasm32-wasip1")
+	if _, ok = planClang(args); ok {
+		t.Fatal("cross target silently replaced")
 	}
 }
 
