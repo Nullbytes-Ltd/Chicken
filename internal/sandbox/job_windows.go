@@ -10,13 +10,17 @@ import (
 type rateInfo struct{ Flags, Rate uint32 }
 
 func newJob(p pool.Policy) (windows.Handle, error) {
+	if err := p.Validate(); err != nil {
+		return 0, err
+	}
 	cpu, mem := p.PerSlot()
 	count := int(windows.GetActiveProcessorCount(0xffff))
 	if count == 0 || count > 64 {
 		return 0, fmt.Errorf("strict mode needs a single processor group")
 	}
 	// Job CPU rate is in hundredths of one percent of total CPU cycles.
-	rate := rateInfo{Flags: 1 | 4, Rate: uint32(min(10000, cpu*10/count))}
+	const rateEnable, rateHardCap = 1, 4
+	rate := rateInfo{Flags: rateEnable | rateHardCap, Rate: uint32(min(10000, cpu*10/count))}
 	if rate.Rate == 0 {
 		return 0, fmt.Errorf("CPU limit too small for this host")
 	}

@@ -2,6 +2,8 @@
 
 ## Prepare the account
 
+Use the [Windows host guide](windows.md) for native Windows installation. The mutual TLS requirements and credit accounting apply to both operating systems. The Podman and cgroup instructions apply to Linux.
+
 Use a dedicated non-root Linux account without sudo, a privileged container socket, or access to personal files. Configure rootless Podman and subordinate UID/GID mappings for that account. The host needs cgroup v2 with CPU, memory, swap and PID controls available to the rootless runtime. Verify the setup as that user.
 
 ```sh
@@ -59,6 +61,7 @@ The account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/c
 
 ```json
 {
+  "mode": "strict",
   "slots": 1,
   "cpu_millis": 500,
   "memory_mib": 768,
@@ -70,6 +73,7 @@ The account's pool lives under `$XDG_CONFIG_HOME/chicken`, normally `~/.config/c
 
 | Control | Behavior |
 | --- | --- |
+| `mode` | Defaults to `strict` when absent. Weaker and unknown modes are rejected. |
 | `slots` | 1–8 concurrent jobs. Slot locks coordinate the local CLI and agent across processes. |
 | `cpu_millis` | Total CPU bandwidth, 100–8000 millicores with at least 100 per slot. 1000 means one core. |
 | `memory_mib` | Total runner RAM, up to 16,384 MiB with at least 256 MiB per slot. Each slot also allows up to 16 MiB of swap. |

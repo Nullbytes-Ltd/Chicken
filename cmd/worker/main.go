@@ -28,7 +28,18 @@ func run() error {
 		return err
 	}
 	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--probe" {
-		_, err := fmt.Print("strict")
+		// Cargo and CMake open NUL for subprocesses. Some Windows Server
+		// builds do not grant LPAC access to that kernel device.
+		f, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		if os.IsPermission(err) {
+			_, err = fmt.Print("strict-no-nul")
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		f.Close()
+		_, err = fmt.Print("strict")
 		return err
 	}
 	data, err := job.Read(os.Stdin, 46<<20)

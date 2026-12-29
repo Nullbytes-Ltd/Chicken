@@ -1,6 +1,6 @@
 # Building existing projects
 
-Chicken runs the project's own build system in a disposable Linux sandbox on the initiating machine. It copies in a snapshot, lets Cargo or CMake determine the dependency graph and exports one selected artifact. Your checkout, host compiler settings and build caches stay separate.
+Chicken runs the project's own build system in a disposable sandbox on the initiating machine. It copies in a snapshot, lets Cargo or CMake determine the dependency graph and exports one selected artifact. Your checkout, host compiler settings and build caches stay separate. This page describes the Linux image. See the [native Windows guide](windows.md) for the private pipe, file-based Cargo registry and MinGW Makefiles generator.
 
 After [setting up Chicken](../README.md#build-locally), add its `bin` directory to your PATH or use the absolute path to the executable. Rebuild and redistribute the compiler image when upgrading from a version that predates project support.
 

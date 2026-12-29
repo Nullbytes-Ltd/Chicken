@@ -57,6 +57,11 @@ func planRust(args []string) (rustPlan, bool) {
 					return p, false
 				}
 			case "-C":
+				// Our Windows linker and startup flags apply only to final
+				// links. The remote operation produces an rlib.
+				if sdk := os.Getenv("CHICKEN_SDK"); sdk != "" && (v == "linker="+filepath.Join(sdk, "bin", "chicken-rust-link.exe") || v == "link-self-contained=yes") {
+					continue
+				}
 				if os.Getenv("CHICKEN_RUST_TARGET") != "" && (v == "linker=/usr/local/bin/clang" || v == "linker=/usr/bin/wasm-ld") {
 					continue
 				}
@@ -74,8 +79,8 @@ func planRust(args []string) (rustPlan, bool) {
 				emit = true
 				p.metadata[i] = "--emit=dep-info,metadata"
 			case strings.HasPrefix(arg, "--error-format="), strings.HasPrefix(arg, "--json="), strings.HasPrefix(arg, "--diagnostic-width="):
-			case strings.HasSuffix(arg, ".rs") && job.SafePath(arg) && p.source == "":
-				p.source = arg
+			case strings.HasSuffix(arg, ".rs") && job.SafePath(filepath.ToSlash(arg)) && p.source == "":
+				p.source = filepath.ToSlash(arg)
 			default:
 				return p, false
 			}
@@ -99,6 +104,9 @@ func (p rustPlan) unit(deps []byte) (job.Job, bool) {
 	// paths, absolute includes, generated data or environment reads stays local.
 	line, _, _ := strings.Cut(string(deps), "\n")
 	_, files, ok := strings.Cut(line, ": ")
+	if !strings.Contains(files, "\\ ") {
+		files = filepath.ToSlash(files)
+	}
 	if !ok || strings.Contains(files, "\\") || bytes.Contains(deps, []byte("# env-dep:")) {
 		return j, false
 	}

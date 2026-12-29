@@ -164,24 +164,39 @@ func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, e
 		return nil, err
 	}
 	b := &windowsBackend{root: root, policy: p, offer: strict("windows-lpac", id, "job-commit")}
+	if err := b.probe(ctx); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (b *windowsBackend) probe(ctx context.Context) error {
+	probe, err := b.invoke(ctx, nil, 0, Services{})
+	if err != nil {
+		return fmt.Errorf("Windows isolation probe: %w", err)
+	}
+	projects := string(probe) == "strict"
+	if !projects && string(probe) != "strict-no-nul" {
+		return errors.New("invalid Windows isolation probe")
+	}
+	has := func(name string) bool {
+		f, e := os.Stat(filepath.Join(b.root, "bin", name+".exe"))
+		return e == nil && f.Mode().IsRegular()
+	}
 	b.offer.Operations = []string{job.C, job.CPP, job.PreC, job.PreCPP, job.Link}
-	if has("cmake") && has("mingw32-make") {
+	if projects && has("cmake") && has("mingw32-make") {
 		b.offer.Operations = append(b.offer.Operations, job.CMake)
 	}
 	if has("rustc") && has("chicken-rust-link") {
 		b.offer.Operations = append(b.offer.Operations, job.Lib, job.Entry, job.RustStart, job.RustLink, job.CargoLib)
-		if has("cargo") {
+		if projects && has("cargo") {
 			b.offer.Operations = append(b.offer.Operations, job.Cargo)
 		}
 	}
-	probe, err := b.invoke(ctx, nil, 0, Services{})
-	if err != nil {
-		return nil, fmt.Errorf("Windows isolation probe: %w", err)
+	if !projects {
+		fmt.Fprintln(os.Stderr, "Chicken: LPAC cannot open NUL on this host. Cargo and CMake projects are disabled. Direct compilation and linking remain available.")
 	}
-	if string(probe) != "strict" {
-		return nil, errors.New("invalid Windows isolation probe")
-	}
-	return b, nil
+	return nil
 }
 
 func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc Services) ([]byte, error) {
@@ -202,6 +217,9 @@ func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc S
 }
 
 func (b *windowsBackend) invoke(ctx context.Context, data []byte, limit int, svc Services) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.policy.Seconds)*time.Second)
 	defer cancel()
 	h, err := newJob(b.policy)
@@ -214,12 +232,20 @@ func (b *windowsBackend) invoke(ctx context.Context, data []byte, limit int, svc
 		return nil, err
 	}
 	defer windows.FreeSid(sid)
-	defer deleteProfile.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(name))))
+	defer func() {
+		if hr, _, _ := deleteProfile.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(name)))); hr != 0 {
+			fmt.Fprintf(os.Stderr, "Chicken: could not delete disposable profile %s (%#x)\n", name, hr)
+		}
+	}()
 	dir, err := scratch(sid, name)
 	if err != nil {
 		return nil, fmt.Errorf("private workspace: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, "Chicken: workspace cleanup:", err)
+		}
+	}()
 	if err = canary(dir); err != nil {
 		return nil, err
 	}

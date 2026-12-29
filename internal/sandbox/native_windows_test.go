@@ -19,8 +19,35 @@ func TestWindowsIsolation(t *testing.T) {
 	}
 	b := windowsBackend{root: dir, policy: pool.Default}
 	data, err := b.invoke(context.Background(), nil, 0, Services{})
-	if err != nil || string(data) != "strict" {
+	if err != nil || (string(data) != "strict" && string(data) != "strict-no-nul") {
 		t.Fatalf("probe: %q, %v", data, err)
+	}
+	b.offer = strict("windows-lpac", "test", "job-commit")
+	if err := b.probe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{job.CMake, job.Cargo} {
+		if (b.offer.Check("test", kind) == nil) != (string(data) == "strict") {
+			t.Fatalf("%s offered incorrectly under %q", kind, data)
+		}
+	}
+	if b.offer.Check("test", job.C) != nil {
+		t.Fatal("missing C support")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.invoke(ctx, nil, 0, Services{}); err == nil {
+		t.Fatal("cancelled job ran")
+	}
+}
+
+func requireProjects(t *testing.T, b *windowsBackend) {
+	t.Helper()
+	if err := b.probe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.offer.Check("test", job.Cargo) != nil {
+		t.Skip("LPAC cannot open NUL on this host, tested rejection in TestWindowsIsolation")
 	}
 }
 
@@ -63,6 +90,7 @@ func TestWindowsRegistry(t *testing.T) {
 		t.Skip("requires staged SDK")
 	}
 	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
 	j := job.Job{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
 		{Name: "Cargo.toml", Data: []byte("[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[dependencies]\nitoa=\"=1.0.15\"\n")},
 		{Name: "src/main.rs", Data: []byte("fn main(){println!(\"{}\",itoa::Buffer::new().format(42));}")},
@@ -87,6 +115,7 @@ func TestWindowsProjects(t *testing.T) {
 		t.Skip("requires staged SDK")
 	}
 	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
 	for _, kind := range []string{job.CMake, job.Cargo} {
 		t.Run(kind, func(t *testing.T) {
 			files := []job.File{{Name: "CMakeLists.txt", Data: []byte("cmake_minimum_required(VERSION 3.24)\nproject(demo LANGUAGES C)\nadd_executable(demo main.c)\n")}, {Name: "main.c", Data: []byte("int main(void){return 0;}")}}

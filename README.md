@@ -2,11 +2,25 @@
 
 [![Linux build and sandbox tests](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml/badge.svg)](https://github.com/Nullbytes-Ltd/Chicken/actions/workflows/test.yml)
 
-Chicken distributes C, C++ and Rust compilation across spare Linux machines. The computer that starts a build collects the objects or Rust libraries and links the executable in a local sandbox.
+Chicken distributes C, C++ and Rust compilation across spare Linux or Windows machines. The computer that starts a build collects the objects or Rust libraries and links the executable in a local sandbox.
 
 **Early prototype for trusted teams.** Use a private network and dedicated, unprivileged accounts. Read the [security model](SECURITY.md) before sharing capacity or running a distributed build.
 
 ## Build locally
+
+### Windows x64
+
+Run PowerShell as a standard user from the checkout with Go, Git and Windows tar available. The [Windows guide](docs/windows.md) covers SDK installation, agent setup and limits. Both the initiator and the agent run natively. No Linux VM, WSL, Docker or Podman is required.
+
+```powershell
+./scripts/windows.ps1
+./bin/chicken.exe init
+./bin/chicken.exe build -o answer.exe examples/cmake
+./answer.exe
+./bin/chicken.exe status
+```
+
+### Linux
 
 Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. **Upgrading?** Rebuild the CLI and images, distribute the same image to every worker for that target and restart the agents.
 
@@ -64,7 +78,7 @@ bin/chicken build -o hello examples/rust/hello.rs
 
 ## Share work
 
-Run one `chicken agent` on each machine that offers capacity. Each agent owns its admission decisions, resource limits and credits. Prepare a matching image and mutual TLS identities using the [host guide](docs/hosts.md).
+Run one `chicken agent` on each machine that offers capacity. Each agent owns its admission decisions, resource limits and credits. Prepare matching toolchains and mutual TLS identities using the [host guide](docs/hosts.md). Both sides require Strict mode. Upgrade the initiator and every agent together. Older peers cannot complete capability negotiation.
 
 ```sh
 # On the contributing machine, bind to its private network address.
@@ -101,7 +115,7 @@ One Go goroutine manages each listed worker, with up to 16 concurrent lanes. Ass
 
 List files explicitly. Inputs use unique, flat basenames. Supply shared `.h`, `.hh`, `.hpp` or `.hxx` files on the command line. Rust filenames must start with an ASCII letter and use only letters, digits and underscores before `.rs`.
 
-These flat-file rules apply only when listing individual sources. Use project mode for dependency graphs, nested source trees, generated headers and build scripts. All participants must share the same compiler image and architecture.
+These flat-file rules apply only when listing individual sources. Use project mode for dependency graphs, nested source trees, generated headers and build scripts. Each build requires matching toolchain IDs. Windows and Linux execution pools are separate.
 
 ## Host policy
 

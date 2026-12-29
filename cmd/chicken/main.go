@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ const usage = `Chicken · distributed compilation for Linux and Windows
   chicken init                 create the host policy and credit ledger
   chicken status               show policy and current pool balance
   chicken platforms            list installed target images
+  chicken capabilities         probe the selected sandbox and list supported operations
   chicken build [-o FILE] [-workers local,https://host:7443] [TLS flags] FILE...
   chicken build [-release] [-target NAME] [-o FILE] [DIRECTORY | MANIFEST]
   chicken cargo [-package NAME] [-features LIST] [-lib | -target BIN] [DIRECTORY]
@@ -61,6 +63,8 @@ func run(ctx context.Context, args []string) error {
 	var offline, refresh bool
 	var output, workers, listen, platform string
 	switch sub {
+	case "capabilities":
+		flags.StringVar(&platform, "platform", "native", "target platform name")
 	case "agent", "build", job.Cargo, job.CMake:
 		flags.StringVar(&platform, "platform", "native", "target platform image name")
 		flags.StringVar(&id.CA, "ca", "", "dedicated team CA certificate")
@@ -91,7 +95,7 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (sub == "agent" || sub == "init" || sub == "status" || sub == "platforms") && flags.NArg() != 0 {
+	if (sub == "agent" || sub == "init" || sub == "status" || sub == "platforms" || sub == "capabilities") && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
 	if !sandbox.SupportedAccount() {
@@ -141,6 +145,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	offer := r.Capabilities()
+	if sub == "capabilities" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(offer)
+	}
 	var services sandbox.Services
 	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result {
 		if err := offer.Check(offer.Image, j.Kind); err != nil {

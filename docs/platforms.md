@@ -1,6 +1,6 @@
 # Target platforms
 
-A **host** runs Chicken and the compiler tools. A **target** runs the resulting program. Chicken currently requires Linux hosts with rootless Podman and cgroup v2. On macOS or Windows, use a Linux VM that provides those facilities. A cross build can produce an artifact for another CPU or operating system without executing that artifact on the host.
+A **host** runs Chicken and the compiler tools. A **target** runs the resulting program. Chicken supports Linux hosts with rootless Podman and cgroup v2 and [native Windows x64 hosts](windows.md) using LPAC and Job Objects. Native macOS hosts are pending. The image recipes below are for Linux hosts. A cross build can produce an artifact for another CPU or operating system without executing that artifact on the host.
 
 ## Use a target
 

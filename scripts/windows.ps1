@@ -10,7 +10,6 @@ New-Item -ItemType Directory -Path $cache -Force | Out-Null
 New-Item -ItemType Directory -Path $sdk | Out-Null
 go build -trimpath -buildvcs=false -o bin\chicken.exe ./cmd/chicken
 if ($LASTEXITCODE) {throw 'CLI build failed'}
-$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 function Get-ChickenArchive($url,$hash,$destination,$strip=0) {
   $archive=Join-Path $cache ($url.Split('/')[-1])

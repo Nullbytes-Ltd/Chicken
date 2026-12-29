@@ -131,6 +131,15 @@ func (l limitedListener) Accept() (net.Conn, error) {
 }
 
 func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, slots int, run Runner) error {
+	// Local project and link operations are never available on the wire.
+	var ops []string
+	for _, kind := range offer.Operations {
+		switch kind {
+		case job.C, job.CPP, job.Entry, job.Lib, job.PreC, job.PreCPP, job.CargoLib:
+			ops = append(ops, kind)
+		}
+	}
+	offer.Operations = ops
 	if err := offer.Check(offer.Image, ""); err != nil {
 		return err
 	}

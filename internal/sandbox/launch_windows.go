@@ -225,9 +225,15 @@ func runProcess(ctx context.Context, h windows.Handle, sid *windows.SID, exe, di
 	for i, w := range []*capped{&out, &diag} {
 		go func() { defer wg.Done(); _, _ = io.Copy(w, parent[i+1]) }()
 	}
-	stop := context.AfterFunc(ctx, func() { windows.TerminateJobObject(h, 1) })
+	cancelled := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelled)
+		_ = windows.TerminateJobObject(h, 1)
+	})
 	_, err = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
-	stop()
+	if !stop() {
+		<-cancelled
+	} // Do not race reuse of the job handle.
 	// End descendants before waiting for them to release inherited pipe ends.
 	killErr := windows.TerminateJobObject(h, 1)
 	wg.Wait()
