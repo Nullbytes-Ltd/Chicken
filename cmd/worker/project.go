@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,10 +17,38 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
-const sourceRoot = "/build/src"
-const buildRoot = "/build/out"
+var sourceRoot = "/build/src"
+var buildRoot = "/build/out"
+var launcherPath = "/usr/local/bin/launcher"
+var providerPath = "/etc/chicken/provider.cmake"
+
+func scratchDir() string {
+	if runtime.GOOS == "windows" {
+		return os.TempDir()
+	}
+	return "/tmp"
+}
+
+func windowsTool(name string) string {
+	return filepath.Join(os.Getenv("CHICKEN_SDK"), "bin", name+".exe")
+}
+
+// The Windows broker constructs an allowlisted environment from scratch.
+func windowsEnv() []string {
+	return append(os.Environ(), "CARGO_HOME="+filepath.Join(scratchDir(), "cargo"), "CARGO_NET_OFFLINE=true",
+		"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="+windowsTool("chicken-rust-link"),
+		"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS=-Clink-self-contained=yes",
+		"CARGO_INCREMENTAL=0", "CC="+filepath.ToSlash(windowsTool("clang")), "CXX="+filepath.ToSlash(windowsTool("clang++")),
+		"RUSTC="+windowsTool("rustc"), "CHICKEN_LAUNCHER="+launcherPath, "CHICKEN_SCRATCH="+filepath.ToSlash(scratchDir()))
+}
 
 func runProject(j job.Job) error {
+	if runtime.GOOS == "windows" {
+		sourceRoot = filepath.Join(scratchDir(), "src")
+		buildRoot = filepath.Join(scratchDir(), "out")
+		launcherPath = filepath.ToSlash(windowsTool("launcher"))
+		providerPath = filepath.ToSlash(filepath.Join(os.Getenv("CHICKEN_SDK"), "provider.cmake"))
+	}
 	if err := os.Mkdir(sourceRoot, 0700); err != nil {
 		return err
 	}
@@ -48,30 +77,49 @@ func runProject(j job.Job) error {
 	if err != nil {
 		return err
 	}
-	resolved, err := filepath.EvalSymlinks(output)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(resolved, "/build/") {
+	// Resolve inside the workspace. LPAC has no rights to enumerate its
+	// parents. Recheck the resolved path before opening the artifact.
+	root := filepath.Dir(buildRoot)
+	rel, err := filepath.Rel(root, output)
+	if err != nil || !filepath.IsLocal(rel) {
 		return errors.New("output outside build tree")
 	}
-	info, err := os.Stat(resolved)
+	if err = os.Chdir(root); err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(rel)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > job.MaxLink {
-		return errors.New("invalid or oversized project output")
+	if filepath.IsAbs(resolved) {
+		resolved, err = filepath.Rel(root, resolved)
+	}
+	if err != nil || !filepath.IsLocal(resolved) {
+		return errors.New("output outside build tree")
 	}
 	f, err := os.Open(resolved)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > job.MaxLink {
+		return errors.New("invalid or oversized project output")
+	}
 	_, err = io.CopyN(os.Stdout, f, info.Size())
 	return err
 }
 
 func tool(name string, args ...string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		cmd := exec.Command(windowsTool(name), args...)
+		cmd.Env = windowsEnv()
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		return cmd
+	}
 	cmd := exec.Command("/usr/bin/"+name, args...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8",
 		"CARGO_HOME=/build/cargo", "CARGO_NET_OFFLINE=true", "CARGO_INCREMENTAL=0",
@@ -171,7 +219,7 @@ func cargo(o job.Options) (string, error) {
 	}
 	cmd := tool("cargo", args...)
 	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
-		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER=/usr/local/bin/launcher")
+		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+launcherPath)
 	}
 	cmd.Stdout = nil
 	stdout, err := cmd.StdoutPipe()
@@ -189,7 +237,7 @@ func cargo(o job.Options) (string, error) {
 		if json.Unmarshal(scan.Bytes(), &m) != nil || m.Reason != "compiler-artifact" || len(m.Target.Kind) == 0 {
 			continue
 		}
-		a := artifact{name: m.Target.Name, root: m.Manifest == sourceRoot+"/Cargo.toml"}
+		a := artifact{name: m.Target.Name, root: filepath.Clean(m.Manifest) == filepath.Join(sourceRoot, "Cargo.toml")}
 		switch m.Target.Kind[0] {
 		case "bin":
 			if m.Executable != "" {
@@ -236,7 +284,12 @@ func cmake(o job.Options) (string, error) {
 	if o.Release {
 		profile = "Release"
 	}
-	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/etc/chicken/provider.cmake"}
+	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + providerPath}
+	if runtime.GOOS == "windows" {
+		args = append(args, "-DCMAKE_C_COMPILER="+filepath.ToSlash(windowsTool("clang")), "-DCMAKE_CXX_COMPILER="+filepath.ToSlash(windowsTool("clang++")), "-DCMAKE_EXE_LINKER_FLAGS=-static -no-canonical-prefixes --ld-path="+filepath.ToSlash(windowsTool("ld.lld")))
+		args[5] = "MinGW Makefiles"
+		args = append(args, "-DCMAKE_MAKE_PROGRAM="+filepath.ToSlash(windowsTool("mingw32-make")))
+	}
 	for _, def := range o.Defines {
 		args = append(args, "-D"+def)
 	}
@@ -247,7 +300,7 @@ func cmake(o job.Options) (string, error) {
 		args = append(args, "-DCMAKE_TOOLCHAIN_FILE="+toolchain)
 	}
 	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
-		args = append(args, "-DCMAKE_C_COMPILER_LAUNCHER=/usr/local/bin/launcher", "-DCMAKE_CXX_COMPILER_LAUNCHER=/usr/local/bin/launcher")
+		args = append(args, "-DCMAKE_C_COMPILER_LAUNCHER="+launcherPath, "-DCMAKE_CXX_COMPILER_LAUNCHER="+launcherPath)
 	}
 	if err := tool("cmake", args...).Run(); err != nil {
 		return "", fmt.Errorf("CMake configuration: %w", err)
@@ -316,7 +369,7 @@ func cmakeArtifacts(dir string) ([]artifact, error) {
 				path = filepath.Join(buildRoot, path)
 			}
 			items = append(items, artifact{name: t.Name, path: path, binary: t.Type == "EXECUTABLE",
-				dependency: strings.HasPrefix(t.Paths.Source, buildRoot+"/_deps/")})
+				dependency: strings.HasPrefix(filepath.ToSlash(t.Paths.Source), filepath.ToSlash(buildRoot)+"/_deps/")})
 		}
 	}
 	return items, nil

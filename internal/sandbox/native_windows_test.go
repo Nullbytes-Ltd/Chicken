@@ -1,0 +1,85 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
+	"net/http"
+	"os"
+	"sync/atomic"
+	"testing"
+)
+
+func TestWindowsIsolation(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged worker")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default}
+	data, err := b.invoke(context.Background(), nil, 0, Services{})
+	if err != nil || string(data) != "strict" {
+		t.Fatalf("probe: %q, %v", data, err)
+	}
+}
+
+func TestWindowsCompile(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	j := job.Job{Kind: job.C, Input: job.File{Name: "a.c", Data: []byte("int main(void){return 0;}")}}
+	data, err := b.Execute(context.Background(), 0, j, Services{})
+	if err != nil || len(data) < 16 {
+		t.Fatalf("compile: %d bytes, %v", len(data), err)
+	}
+	data, err = b.Execute(context.Background(), 0, job.Job{Kind: job.Link, Files: []job.File{{Name: "unit0.o", Data: data}}}, Services{})
+	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+		t.Fatalf("link: %d bytes, %v", len(data), err)
+	}
+}
+func TestWindowsRust(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	j := job.Job{Kind: job.Entry, Input: job.File{Name: "main.rs", Data: []byte("fn main(){println!(\"hi\");}")}}
+	data, err := b.Execute(context.Background(), 0, j, Services{})
+	if err != nil || len(data) < 16 {
+		t.Fatalf("compile: %d bytes, %v", len(data), err)
+	}
+	data, err = b.Execute(context.Background(), 0, job.Job{Kind: job.RustStart, Files: []job.File{{Name: "libchicken_entry.rlib", Data: data}}}, Services{})
+	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+		t.Fatalf("link: %d bytes, %v", len(data), err)
+	}
+}
+
+func TestWindowsProjects(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	for _, kind := range []string{job.CMake, job.Cargo} {
+		t.Run(kind, func(t *testing.T) {
+			files := []job.File{{Name: "CMakeLists.txt", Data: []byte("cmake_minimum_required(VERSION 3.24)\nproject(demo LANGUAGES C)\nadd_executable(demo main.c)\n")}, {Name: "main.c", Data: []byte("int main(void){return 0;}")}}
+			if kind == job.Cargo {
+				files = []job.File{{Name: "Cargo.toml", Data: []byte("[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n")}, {Name: "src/main.rs", Data: []byte("fn main(){}")}}
+			}
+			j := job.Job{Kind: kind, Project: &job.Options{Jobs: 1}, Files: files}
+			var relayed atomic.Int32
+			data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: http.NotFoundHandler(), Relay: func(ctx context.Context, u job.Job) job.Result {
+				relayed.Add(1)
+				return job.Result{}
+			}})
+			if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+				t.Fatalf("project: %d bytes, %v", len(data), err)
+			}
+			if kind == job.CMake && relayed.Load() == 0 {
+				t.Fatal("CMake launcher did not dispatch")
+			}
+		})
+	}
+}

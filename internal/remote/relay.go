@@ -33,6 +33,10 @@ func ListenRelay(ctx context.Context, parent string, count int, run Runner, down
 		l.Close()
 		return "", nil, err
 	}
+	return dir, ServeRelay(ctx, l, count, run, downloads), nil
+}
+
+func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, downloads http.Handler) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	mux := http.NewServeMux()
 	if run != nil {
@@ -48,7 +52,7 @@ func ListenRelay(ctx context.Context, parent string, count int, run Runner, down
 	}
 	s.SetKeepAlivesEnabled(false)
 	go s.Serve(limitedListener{l, make(chan struct{}, count+1)})
-	return dir, func() { cancel(); s.Close(); l.Close() }, nil
+	return func() { cancel(); s.Close(); l.Close() }
 }
 
 func relayHandler(run Runner) http.Handler {

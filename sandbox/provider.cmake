@@ -19,7 +19,12 @@ function(chicken_fetch name)
 
   string(SHA256 key "${dep_URL}|${dep_GIT_TAG}")
   set(archive "/build/${key}.tar.gz")
-  execute_process(COMMAND /usr/local/bin/launcher --download
+  set(launcher /usr/local/bin/launcher)
+  if(CMAKE_HOST_WIN32)
+    set(archive "$ENV{CHICKEN_SCRATCH}/${key}.tar.gz")
+    set(launcher "$ENV{CHICKEN_LAUNCHER}")
+  endif()
+  execute_process(COMMAND "${launcher}" --download
     "${dep_URL}" "${archive}" "${dep_GIT_TAG}" COMMAND_ERROR_IS_FATAL ANY)
   set(options "")
   foreach(arg IN ITEMS URL_HASH URL_MD5 SOURCE_DIR BINARY_DIR DOWNLOAD_EXTRACT_TIMESTAMP PATCH_COMMAND)

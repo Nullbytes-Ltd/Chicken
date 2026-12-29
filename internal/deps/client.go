@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"time"
 
-	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
 )
 
-// Request opens only the private Unix socket mounted on project containers.
+// Request opens only the private endpoint mounted on project containers.
 func Request(ctx context.Context, raw string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://chicken/deps", nil)
 	if err != nil {
@@ -19,10 +18,7 @@ func Request(ctx context.Context, raw string) (*http.Response, error) {
 	}
 	req.Header.Set("Chicken-URL", raw)
 	client := http.Client{Timeout: 40 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", job.RelaySocket)
-		},
+		DialContext: relay.Dial,
 	}}
 	return client.Do(req)
 }

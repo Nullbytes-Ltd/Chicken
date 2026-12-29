@@ -15,7 +15,8 @@ import (
 
 func TestRemoteAdmission(t *testing.T) {
 	calls := 0
-	h := handler("abc", 1, func(_ context.Context, j job.Job) job.Result {
+	offer := job.Capabilities{Host: "linux", Backend: "test", Protocol: 1, Mode: "strict", Image: "abc", Memory: "cgroup-v2", CPUCap: true, Offline: true, Filesystem: true, KillTree: true, Deadline: true, ProcessCap: true, Operations: []string{job.C}}
+	h := handler(offer, 1, func(_ context.Context, j job.Job) job.Result {
 		calls++
 		return job.Result{Credits: 4, Data: []byte("object")}
 	})
@@ -29,11 +30,15 @@ func TestRemoteAdmission(t *testing.T) {
 		return w.Code
 	}
 	j := job.Job{Kind: job.C, Input: job.File{Name: "a.c"}}
-	data, _ := json.Marshal(job.Request{Image: "abc", Job: j})
+	data, _ := json.Marshal(job.Request{Image: "abc", Job: j, Offer: offer.Digest()})
+	noOffer, _ := json.Marshal(job.Request{Image: "abc", Job: j})
+	if send(true, noOffer) != 409 {
+		t.Fatal("missing offer accepted")
+	}
 	if send(false, data) != 401 || send(true, data) != 200 {
 		t.Fatal("authentication or compilation failed")
 	}
-	bad, _ := json.Marshal(job.Request{Image: "def", Job: j})
+	bad, _ := json.Marshal(job.Request{Image: "def", Job: j, Offer: offer.Digest()})
 	if send(true, bad) != 409 {
 		t.Fatal("wrong image accepted")
 	}

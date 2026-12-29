@@ -4,11 +4,9 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,9 +15,20 @@ import (
 	"time"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "chicken-rust-link.exe" {
+		bin := filepath.Join(os.Getenv("CHICKEN_SDK"), "bin")
+		lib := filepath.Join(os.Getenv("CHICKEN_SDK"), "lib", "rustlib", "x86_64-pc-windows-gnu", "lib", "self-contained")
+		args := append([]string{"-no-canonical-prefixes", "--ld-path=" + filepath.Join(bin, "ld.lld.exe"), "-L" + lib}, os.Args[1:]...)
+		if err := local(filepath.Join(bin, "clang.exe"), args); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "missing compiler")
 		os.Exit(1)
@@ -27,7 +36,7 @@ func main() {
 	compiler, args := os.Args[1], os.Args[2:]
 	var done bool
 	var err error
-	switch name := filepath.Base(compiler); {
+	switch name := strings.TrimSuffix(filepath.Base(compiler), ".exe"); {
 	case compiler == "--download":
 		done, err = true, download(args)
 	case name == "rustc":
@@ -65,10 +74,7 @@ func dispatch(j job.Job, out string) (bool, error) {
 		return false, err
 	}
 	client := http.Client{Timeout: 340 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", job.RelaySocket)
-		},
+		DialContext: relay.Dial,
 	}}
 	res, err := client.Post("http://chicken/compile", "application/json", bytes.NewReader(b))
 	if err != nil {

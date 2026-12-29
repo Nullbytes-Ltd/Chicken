@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 
@@ -20,7 +19,7 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/sandbox"
 )
 
-const usage = `Chicken · distributed compilation for Linux
+const usage = `Chicken · distributed compilation for Linux and Windows
 
   chicken init                 create the host policy and credit ledger
   chicken status               show policy and current pool balance
@@ -95,8 +94,8 @@ func run(ctx context.Context, args []string) error {
 	if (sub == "agent" || sub == "init" || sub == "status" || sub == "platforms") && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
-	if runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getuid() <= 0 {
-		return errors.New("use a non-root Linux account with rootless Podman and cgroup v2")
+	if !sandbox.SupportedAccount() {
+		return errors.New("use a non-elevated Windows account or a non-root Linux account")
 	}
 	if sub == "platforms" {
 		names, err := sandbox.Installed(ctx)
@@ -133,6 +132,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		v := p.Policy
+		fmt.Printf("Isolation %s\n", v.Mode)
 		fmt.Printf("Policy %s\nSlots %d | CPU %dm | memory %d MiB | timeout %ds | allow busy %t\nCredits %d spent or reserved / %d total (%d available)\n", dir, v.Slots, v.CPU, v.Memory, v.Seconds, v.AllowBusy, spent, v.Credits, max(v.Credits-spent, 0))
 		return nil
 	}
@@ -140,10 +140,19 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result { return p.Run(ctx, j, r.Execute) }}
+	offer := r.Capabilities()
+	var services sandbox.Services
+	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result {
+		if err := offer.Check(offer.Image, j.Kind); err != nil {
+			return job.Result{Error: err.Error()}
+		}
+		return p.Run(ctx, j, func(ctx context.Context, slot int, j job.Job) ([]byte, error) {
+			return r.Execute(ctx, slot, j, services)
+		})
+	}}
 	if sub == "agent" {
-		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | image %.12s | %d slots\n", listen, platform, r.ID, p.Policy.Slots)
-		return remote.Serve(ctx, listen, id, r.ID, p.Policy.Slots, local.Run)
+		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | %s strict | toolchain %.12s | %d slots\n", listen, platform, offer.Backend, offer.Image, p.Policy.Slots)
+		return remote.Serve(ctx, listen, id, offer, p.Policy.Slots, local.Run)
 	}
 	var lanes []build.Worker
 	for _, s := range strings.Split(workers, ",") {
@@ -152,7 +161,7 @@ func run(ctx context.Context, args []string) error {
 			lanes = append(lanes, local)
 			continue
 		}
-		client, err := remote.Client(s, id, r.ID)
+		client, err := remote.Client(s, id, offer.Image)
 		if err != nil {
 			return err
 		}
@@ -169,7 +178,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		relay, report := build.Dispatch(lanes, os.Stderr)
-		r.Relay = relay
+		services.Relay = relay
 		dir, err := os.UserCacheDir()
 		if err != nil {
 			return err
@@ -179,7 +188,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer cache.Close()
-		r.Dependencies = cache
+		services.Dependencies = cache
 		defer report()
 		return build.Project(ctx, j, output, local, os.Stderr)
 	}

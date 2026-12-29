@@ -59,7 +59,7 @@ func TestRealWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := job.Job{Kind: job.C, Input: job.File{Name: "example.c", Data: []byte("int main(void){return 0;}")}}
-	b, err := r.Execute(ctx, 0, j)
+	b, err := r.Execute(ctx, 0, j, Services{})
 	if err != nil || len(b) < 4 || string(b[:4]) != "\x7fELF" {
 		t.Fatalf("compile failed: %v", err)
 	}

@@ -21,6 +21,9 @@ func fetchCargo() ([]string, error) {
 	}
 	probe := tool("cargo", append([]string{"fetch", "--offline"}, flags...)...)
 	probe.Stderr = io.Discard
+	if os.Getenv("CHICKEN_PIPE") != "" {
+		probe.Stderr = os.Stderr
+	}
 	if probe.Run() == nil {
 		return flags, nil
 	} // Path dependencies or vendored sources.

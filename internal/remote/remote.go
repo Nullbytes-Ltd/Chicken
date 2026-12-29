@@ -21,6 +21,7 @@ import (
 )
 
 const endpoint = "/v1/compile"
+const discovery = "/v1/capabilities"
 
 type Identity struct{ CA, Cert, Key string }
 
@@ -52,11 +53,17 @@ func (id Identity) config(server bool) (*tls.Config, error) {
 
 type Runner func(context.Context, job.Job) job.Result
 
-func handler(image string, slots int, run Runner) http.Handler {
+func handler(offer job.Capabilities, slots int, run Runner) http.Handler {
 	active := make(chan struct{}, slots)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == discovery && r.URL.RawQuery == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(offer)
 			return
 		}
 		if r.Method != "POST" || r.URL.Path != endpoint || r.URL.RawQuery != "" {
@@ -82,7 +89,7 @@ func handler(image string, slots int, run Runner) http.Handler {
 			http.Error(w, "invalid compile request", http.StatusBadRequest)
 			return
 		}
-		if req.Image != image {
+		if req.Offer != offer.Digest() || offer.Check(req.Image, req.Job.Kind) != nil {
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
 			return
 		}
@@ -123,7 +130,10 @@ func (l limitedListener) Accept() (net.Conn, error) {
 	}
 }
 
-func Serve(ctx context.Context, addr string, id Identity, image string, slots int, run Runner) error {
+func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, slots int, run Runner) error {
+	if err := offer.Check(offer.Image, ""); err != nil {
+		return err
+	}
 	cfg, err := id.config(true)
 	if err != nil {
 		return err
@@ -133,7 +143,7 @@ func Serve(ctx context.Context, addr string, id Identity, image string, slots in
 		return err
 	}
 	defer l.Close()
-	s := &http.Server{Handler: handler(image, slots, run), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second,
+	s := &http.Server{Handler: handler(offer, slots, run), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 335 * time.Second, IdleTimeout: 15 * time.Second,
 		MaxHeaderBytes: 8192, TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -151,6 +161,29 @@ func Serve(ctx context.Context, addr string, id Identity, image string, slots in
 		return nil
 	}
 	return err
+}
+
+func negotiate(ctx context.Context, client *http.Client, addr, image, kind string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(addr, "/")+discovery, nil)
+	if err != nil {
+		return "", err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	raw, err := job.Read(res.Body, 8192)
+	var offer job.Capabilities
+	if res.StatusCode != 200 || err != nil || job.Decode(raw, &offer) != nil {
+		return "", errors.New("worker has no valid capability offer, check Chicken versions")
+	}
+	if err := offer.Check(image, kind); err != nil {
+		return "", err
+	}
+	return offer.Digest(), nil
 }
 
 func Client(addr string, id Identity, image string) (Runner, error) {
@@ -171,7 +204,11 @@ func Client(addr string, id Identity, image string) (Runner, error) {
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		data, err := json.Marshal(job.Request{Image: image, Job: j})
+		digest, err := negotiate(ctx, client, addr, image, j.Kind)
+		if err != nil {
+			return job.Result{Error: err.Error()}
+		}
+		data, err := json.Marshal(job.Request{Image: image, Job: j, Offer: digest})
 		if err != nil || len(data) > job.MaxWire {
 			return job.Result{Error: "request too large"}
 		}
@@ -188,7 +225,7 @@ func Client(addr string, id Identity, image string) (Runner, error) {
 		if res.StatusCode != http.StatusOK {
 			msg := "worker rejected request"
 			if res.StatusCode == http.StatusConflict {
-				msg = "compiler image mismatch"
+				msg = "capabilities or compiler mismatch"
 			}
 			if res.StatusCode == http.StatusTooManyRequests {
 				msg = "worker busy"

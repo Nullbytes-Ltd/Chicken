@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +34,7 @@ func imageFor(platform string) (string, error) {
 	return "localhost/chicken-" + platform + ":1", nil
 }
 
-func Installed(ctx context.Context) ([]string, error) {
+func podmanInstalled(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "podman", "--remote=false", "images", "--format", "{{.Repository}}:{{.Tag}}").Output()
@@ -63,18 +62,20 @@ func installedNames(tags string) []string {
 var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 type Runtime struct {
-	ID           string
-	Policy       pool.Policy
-	Relay        remote.Runner
-	Dependencies http.Handler
-	path         string
+	ID     string
+	Policy pool.Policy
+	path   string
 }
 
 func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
-	return OpenFor(ctx, p, "native")
+	return openPodman(ctx, p, "native")
 }
 
-func OpenFor(ctx context.Context, p pool.Policy, platform string) (*Runtime, error) {
+func (r *Runtime) Capabilities() job.Capabilities {
+	return strict("rootless-podman", r.ID, "cgroup-v2")
+}
+
+func openPodman(ctx context.Context, p pool.Policy, platform string) (*Runtime, error) {
 	imageTag, err := imageFor(platform)
 	if err != nil {
 		return nil, err
@@ -149,7 +150,7 @@ func (w *capped) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, error) {
+func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job, svc Services) ([]byte, error) {
 	data, err := json.Marshal(j)
 	if err != nil {
 		return nil, err
@@ -165,11 +166,11 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, err
 		// Native build systems need to execute probes and build scripts.
 		// The separate executable scratch mount only exists on the initiator.
 		extra := []string{"--tmpfs=/build:rw,nosuid,nodev,exec,size=384m,mode=1777"}
-		if r.Relay != nil {
+		if svc.Relay != nil {
 			extra = append(extra, "--env=CHICKEN_DISTRIBUTE=1")
 		}
-		if r.Relay != nil || r.Dependencies != nil {
-			relayDir, closeRelay, err := remote.ListenRelay(ctx, dir, j.Project.Jobs, r.Relay, r.Dependencies)
+		if svc.Relay != nil || svc.Dependencies != nil {
+			relayDir, closeRelay, err := remote.ListenRelay(ctx, dir, j.Project.Jobs, svc.Relay, svc.Dependencies)
 			if err != nil {
 				return nil, err
 			}

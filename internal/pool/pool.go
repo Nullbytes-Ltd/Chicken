@@ -20,17 +20,21 @@ var (
 )
 
 type Policy struct {
-	Slots     int   `json:"slots"`
-	CPU       int   `json:"cpu_millis"`
-	Memory    int   `json:"memory_mib"`
-	Seconds   int   `json:"timeout_seconds"`
-	Credits   int64 `json:"credits"`
-	AllowBusy bool  `json:"allow_busy"`
+	Mode      string `json:"mode,omitempty"`
+	Slots     int    `json:"slots"`
+	CPU       int    `json:"cpu_millis"`
+	Memory    int    `json:"memory_mib"`
+	Seconds   int    `json:"timeout_seconds"`
+	Credits   int64  `json:"credits"`
+	AllowBusy bool   `json:"allow_busy"`
 }
 
-var Default = Policy{Slots: 1, CPU: 500, Memory: 768, Seconds: 45, Credits: 10000}
+var Default = Policy{Mode: "strict", Slots: 1, CPU: 500, Memory: 768, Seconds: 45, Credits: 10000}
 
 func (p Policy) Validate() error {
+	if p.Mode != "" && p.Mode != "strict" {
+		return errors.New("only strict sandbox mode is supported")
+	}
 	if p.Slots < 1 || p.Slots > 8 || p.CPU < 100*p.Slots || p.CPU > 8000 ||
 		p.Memory < 256*p.Slots || p.Memory > 16384 || p.Seconds < 1 || p.Seconds > 300 ||
 		p.Credits < 1 || p.Credits > 1e12 {
@@ -93,6 +97,9 @@ func Open(dir string) (*Pool, error) {
 	if err = job.Decode(b, &p.Policy); err != nil {
 		return nil, err
 	}
+	if p.Policy.Mode == "" {
+		p.Policy.Mode = "strict"
+	}
 	if err = p.Policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -102,6 +109,9 @@ func Open(dir string) (*Pool, error) {
 type Execute func(context.Context, int, job.Job) ([]byte, error)
 
 func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Result) {
+	if err := p.Policy.Validate(); err != nil {
+		return job.Result{Error: err.Error()}
+	}
 	if err := j.Validate(true); err != nil {
 		return job.Result{Error: err.Error()}
 	}

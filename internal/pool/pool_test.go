@@ -6,6 +6,16 @@ import (
 )
 
 func TestPolicyAndPricing(t *testing.T) {
+	unsafe := Default
+	unsafe.Mode = "trusted"
+	unsafe.AllowBusy = true
+	if unsafe.Validate() == nil {
+		t.Fatal("owner busy override disabled strict isolation")
+	}
+	unsafe.Mode = ""
+	if err := unsafe.Validate(); err != nil {
+		t.Fatal("old host policy should default to strict", err)
+	}
 	if Default.Validate() != nil {
 		t.Fatal("bad defaults")
 	}

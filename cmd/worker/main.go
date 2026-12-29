@@ -27,6 +27,10 @@ func run() error {
 	if err := checkSandbox(); err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--probe" {
+		_, err := fmt.Print("strict")
+		return err
+	}
 	data, err := job.Read(os.Stdin, 46<<20)
 	if err != nil {
 		return err
@@ -35,7 +39,11 @@ func run() error {
 	if err = job.Decode(data, &j); err != nil {
 		return err
 	}
-	if j.IsProject() != (len(os.Args) == 4) {
+	project := len(os.Args) == 4
+	if runtime.GOOS == "windows" {
+		project = os.Getenv("CHICKEN_PIPE") != ""
+	}
+	if j.IsProject() != project {
 		return fmt.Errorf("incorrect worker mode")
 	}
 	if err = j.Validate(true); err != nil {
@@ -44,7 +52,7 @@ func run() error {
 	if j.IsProject() {
 		return runProject(j)
 	}
-	dir, err := os.MkdirTemp("/tmp", "build-")
+	dir, err := os.MkdirTemp(scratchDir(), "build-")
 	if err != nil {
 		return err
 	}
@@ -79,14 +87,31 @@ func run() error {
 	if args[0] == "/usr/bin/rustc" && os.Getenv("CHICKEN_RUST_TARGET") == "disabled" {
 		return fmt.Errorf("Rust is unavailable for this platform")
 	}
+	out := "artifact"
+	if runtime.GOOS == "windows" {
+		args[0] = windowsTool(filepath.Base(args[0]))
+		if j.Kind == job.Link || j.Kind == job.RustStart || j.Kind == job.RustLink {
+			out += ".exe"
+			args[len(args)-1] = out
+		}
+		if j.Kind == job.Link {
+			args = append(args, "-static", "-no-canonical-prefixes", "--ld-path="+windowsTool("ld.lld"))
+		}
+		if j.Kind == job.RustStart || j.Kind == job.RustLink {
+			args = append(args, "-Clinker="+windowsTool("chicken-rust-link"), "-Clink-self-contained=yes")
+		}
+	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stderr
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8"}
+	if runtime.GOOS == "windows" {
+		cmd.Env = windowsEnv()
+	}
 	if err = cmd.Run(); err != nil {
 		return err
 	}
-	f, err := os.Open("artifact")
+	f, err := os.Open(out)
 	if err != nil {
 		return err
 	}

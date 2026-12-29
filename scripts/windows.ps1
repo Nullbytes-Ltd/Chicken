@@ -1,0 +1,45 @@
+# Run from the checkout as the unprivileged user who will run Chicken.
+# This installs only the pinned native x64 toolchain into a new SDK folder.
+param([string]$CacheDirectory = (Join-Path $env:LOCALAPPDATA 'Chicken\archives'))
+$ErrorActionPreference='Stop'
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {throw 'The packaged Windows SDK requires x64'}
+$sdk=Join-Path $env:APPDATA 'chicken\toolchains\native'
+$cache=$CacheDirectory
+if (Test-Path -LiteralPath $sdk) {throw "Refusing to overwrite an existing SDK at $sdk. Move it aside before installing."}
+New-Item -ItemType Directory -Path $cache -Force | Out-Null
+New-Item -ItemType Directory -Path $sdk | Out-Null
+go build -trimpath -buildvcs=false -o bin\chicken.exe ./cmd/chicken
+if ($LASTEXITCODE) {throw 'CLI build failed'}
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+function Get-ChickenArchive($url,$hash,$destination,$strip=0) {
+  $archive=Join-Path $cache ($url.Split('/')[-1])
+  if (!(Test-Path -LiteralPath $archive)) {
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+  }
+  if ((Get-FileHash -LiteralPath $archive).Hash -ne $hash) { throw "Checksum mismatch for $archive" }
+  tar.exe -xf $archive -C $destination "--strip-components=$strip"
+  if ($LASTEXITCODE) {throw "Cannot unpack $archive"}
+}
+Get-ChickenArchive 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip' '3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797' $sdk 1
+foreach ($driver in 'clang','clang++') {
+  Copy-Item -LiteralPath "$sdk\bin\clang-23.exe" -Destination "$sdk\bin\$driver.exe" -Force
+}
+Get-ChickenArchive 'https://github.com/Kitware/CMake/releases/download/v3.31.10/cmake-3.31.10-windows-x86_64.zip' '13d1a463d7130df5339baedd63d8ae990aaf385062b2f42f372796143ae94086' $sdk 1
+$rust=@{
+  'rustc'='c6014908d7ac053a3255c2dc84b2e5ca610f025e2e2fde61ee355d207847a790'
+  'rust-std'='5ea6ae34ad54afa4a0c1a754777b1158672b4dba4e6f903f50c8e4d4616b306d'
+  'rust-mingw'='e7c3d3faa0fe5a80b1b8014e9b27ec1a91af83793c10e0320833164939bd989a'
+  'cargo'='df31a4240697a3b3adb281080b880a2077d35de599e3f8810130a07efcae01e3'
+}
+foreach($tool in $rust.Keys) {
+  Get-ChickenArchive "https://static.rust-lang.org/dist/2026-12-24/$tool-1.101.0-x86_64-pc-windows-gnu.tar.xz" $rust[$tool] $sdk 2
+}
+foreach($helper in 'worker','launcher') {
+  go build -trimpath -buildvcs=false -o "$sdk\bin\$helper.exe" "./cmd/$helper"
+  if ($LASTEXITCODE) {throw "Build failed for $helper"}
+}
+Copy-Item -LiteralPath "$sdk\bin\launcher.exe" -Destination "$sdk\bin\chicken-rust-link.exe"
+Copy-Item -LiteralPath sandbox\provider.cmake -Destination $sdk
+icacls.exe $sdk /grant '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
+if($LASTEXITCODE){throw 'Cannot grant read-only LPAC access'}

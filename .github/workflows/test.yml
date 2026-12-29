@@ -4,6 +4,28 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Native Windows tests and static checks
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit 1 }
+          go test -count=1 ./...
+      - name: Build native SDK and verify LPAC and Job Objects
+        run: |
+          $env:APPDATA=Join-Path $env:RUNNER_TEMP 'chicken-test'
+          ./scripts/windows.ps1
+          $env:CHICKEN_TEST_SDK=Join-Path $env:APPDATA 'chicken\toolchains\native'
+          go test -count=1 -v -run TestWindows ./internal/sandbox
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

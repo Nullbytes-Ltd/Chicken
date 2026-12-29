@@ -44,6 +44,7 @@ type Job struct {
 }
 
 type Request struct {
+	Offer string `json:"offer"`
 	Image string `json:"image"`
 	Job   Job    `json:"job"`
 }
