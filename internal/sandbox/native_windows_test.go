@@ -180,7 +180,16 @@ func TestWindowsProjects(t *testing.T) {
 	requireProjects(t, &b)
 	for _, kind := range []string{job.CMake, job.Cargo} {
 		t.Run(kind, func(t *testing.T) {
-			files := []job.File{{Name: "CMakeLists.txt", Data: []byte("cmake_minimum_required(VERSION 3.24)\nproject(demo LANGUAGES C)\nadd_executable(demo main.c)\n")}, {Name: "main.c", Data: []byte("int main(void){return 0;}")}}
+			files := []job.File{
+				{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.24)
+project(demo LANGUAGES C CXX)
+add_library(answer STATIC answer.c)
+add_executable(demo main.cpp)
+target_link_libraries(demo PRIVATE answer)
+`)},
+				{Name: "answer.c", Data: []byte("int answer(void){return 42;}")},
+				{Name: "main.cpp", Data: []byte(`extern "C" int answer(); int main(){return answer()!=42;}`)},
+			}
 			if kind == job.Cargo {
 				files = []job.File{{Name: "Cargo.toml", Data: []byte("[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n")}, {Name: "src/main.rs", Data: []byte("fn main(){}")}}
 			}
@@ -193,8 +202,8 @@ func TestWindowsProjects(t *testing.T) {
 			if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
 				t.Fatalf("project: %d bytes, %v", len(data), err)
 			}
-			if kind == job.CMake && relayed.Load() == 0 {
-				t.Fatal("CMake launcher did not dispatch")
+			if kind == job.CMake && relayed.Load() != 2 {
+				t.Fatalf("expected C and C++ dispatch, got %d jobs", relayed.Load())
 			}
 		})
 	}

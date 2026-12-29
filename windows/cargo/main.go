@@ -52,16 +52,17 @@ func stage(bin, work string) error {
 			forward[name] = true
 		}
 	}
-	if !forward["CreateFileW"] {
-		return fmt.Errorf("missing Cargo stdio import")
+	if !forward["CreateFileW"] || !forward["GetFinalPathNameByHandleW"] {
+		return fmt.Errorf("missing Cargo I/O import")
 	}
 	delete(forward, "CreateFileW")
+	delete(forward, "GetFinalPathNameByHandleW")
 	var lines []string
 	for name := range forward {
 		lines = append(lines, name+"=KERNEL32."+name)
 	}
 	sort.Strings(lines)
-	def := "LIBRARY chick-io.dll\nEXPORTS\nCreateFileW=chicken_open\n" + strings.Join(lines, "\n") + "\n"
+	def := "LIBRARY chick-io.dll\nEXPORTS\nCreateFileW=chicken_open\nGetFinalPathNameByHandleW=chicken_path\n" + strings.Join(lines, "\n") + "\n"
 	if err = os.WriteFile(filepath.Join(work, "cargo.def"), []byte(def), 0600); err != nil {
 		return err
 	}

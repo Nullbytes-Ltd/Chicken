@@ -61,3 +61,44 @@ HANDLE WINAPI chicken_open(LPCWSTR path, DWORD access, DWORD share,
     }
     return result;
 }
+
+// Some LPAC tokens can query a normalized NT path but cannot ask the
+// mount manager to format it with a DOS drive letter. Keep Cargo's tar
+// containment checks on the final, kernel-resolved name of the SAME handle.
+// Only translate names on the local scratch volume, below the job root.
+// Never substitute FILE_NAME_OPENED or an input path for a canonical name.
+DWORD WINAPI chicken_path(HANDLE h, LPWSTR out, DWORD size, DWORD flags) {
+    DWORD n = GetFinalPathNameByHandleW(h, out, size, flags);
+    if (n || flags != (FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) ||
+        GetLastError() != ERROR_ACCESS_DENIED)
+        return n;
+
+    WCHAR root[MAX_PATH], target[MAX_PATH], drive[] = L"?:";
+    DWORD count = GetEnvironmentVariableW(L"TEMP", root, MAX_PATH);
+    if (count < 4 || count >= MAX_PATH || root[1] != L':' || root[2] != L'\\')
+        goto fail;
+    drive[0] = root[0];
+    if (!QueryDosDeviceW(drive, target, MAX_PATH) ||
+        wcsncmp(target, L"\\Device\\HarddiskVolume", 22) != 0)
+        goto fail;
+
+    WCHAR path[32768];
+    n = GetFinalPathNameByHandleW(h, path, ARRAYSIZE(path),
+                                  FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    size_t volume = wcslen(target);
+    if (!n || n >= ARRAYSIZE(path) || n < volume + count - 2 ||
+        wcsncmp(path, target, volume) ||
+        wcsncmp(path + volume, root + 2, count - 2) ||
+        (path[volume + count - 2] && path[volume + count - 2] != L'\\'))
+        goto fail;
+    DWORD length = 6 + n - (DWORD)volume;
+    if (length >= size)
+        return length + 1;
+    memcpy(out, L"\\\\?\\", 4 * sizeof(WCHAR));
+    memcpy(out + 4, drive, 2 * sizeof(WCHAR));
+    memcpy(out + 6, path + volume, (n - volume + 1) * sizeof(WCHAR));
+    return length;
+fail:
+    SetLastError(ERROR_ACCESS_DENIED);
+    return 0;
+}
