@@ -89,6 +89,7 @@ func tool(name string, args ...string) *exec.Cmd {
 type artifact struct {
 	name, path   string
 	binary, root bool
+	dependency   bool
 }
 
 func selectArtifact(items []artifact, target string) (artifact, error) {
@@ -103,6 +104,9 @@ func selectArtifact(items []artifact, target string) (artifact, error) {
 			rank = 2
 		} else if a.root {
 			rank = 1
+		}
+		if a.dependency && target == "" {
+			continue
 		}
 		if rank > best {
 			choices = nil
@@ -293,6 +297,7 @@ func cmakeArtifacts(dir string) ([]artifact, error) {
 		for _, ref := range cfg.Targets {
 			var t struct {
 				Name, Type string
+				Paths      struct{ Source string }
 				Artifacts  []struct{ Path string }
 			}
 			if err = read(ref.JSONFile, &t); err != nil {
@@ -310,7 +315,8 @@ func cmakeArtifacts(dir string) ([]artifact, error) {
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(buildRoot, path)
 			}
-			items = append(items, artifact{name: t.Name, path: path, binary: t.Type == "EXECUTABLE"})
+			items = append(items, artifact{name: t.Name, path: path, binary: t.Type == "EXECUTABLE",
+				dependency: strings.HasPrefix(t.Paths.Source, buildRoot+"/_deps/")})
 		}
 	}
 	return items, nil

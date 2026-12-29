@@ -7,6 +7,16 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
+func TestCrossRust(t *testing.T) {
+	for target, linker := range map[string]string{"aarch64-unknown-linux-gnu": "/usr/local/bin/clang", "wasm32-wasip1": "/usr/bin/wasm-ld"} {
+		t.Setenv("CHICKEN_RUST_TARGET", target)
+		got := command(job.Job{Kind: job.RustStart, Input: job.File{Name: "start.rs"}})
+		if !slices.Contains(got, target) || !slices.Contains(got, "-Clinker="+linker) {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestCommands(t *testing.T) {
 	t.Setenv("CHICKEN_RUST_TARGET", "")
 	for _, test := range []struct {

@@ -6,7 +6,8 @@ import (
 )
 
 func TestOutputSelection(t *testing.T) {
-	items := []artifact{{name: "math", path: "libmath.a"}, {name: "demo", path: "bin/renamed", binary: true}}
+	items := []artifact{{name: "math", path: "libmath.a"}, {name: "demo", path: "bin/renamed", binary: true},
+		{name: "dependency-example", path: "_deps/example", binary: true, dependency: true}}
 	a, err := selectArtifact(items, "")
 	if err != nil || a.path != "bin/renamed" {
 		t.Fatal(a, err)

@@ -15,6 +15,10 @@ import (
 )
 
 func TestPlatformImage(t *testing.T) {
+	tags := "localhost/chicken:1\nlocalhost/chicken-lab-soc:1\ndocker.io/test/chicken-other:1\nlocalhost/chicken-lab:old"
+	if got := installedNames(tags); !slices.Equal(got, []string{"lab-soc", "native"}) {
+		t.Error(got)
+	}
 	for name, want := range map[string]string{"native": "localhost/chicken:1", "linux-arm64": "localhost/chicken-linux-arm64:1", "my-board-9": "localhost/chicken-my-board-9:1"} {
 		if got, err := imageFor(name); err != nil || got != want {
 			t.Error(got, err)

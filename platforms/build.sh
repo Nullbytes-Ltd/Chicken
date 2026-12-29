@@ -11,4 +11,6 @@ while IFS= read -r setting || [[ -n $setting ]]; do
   [[ -z "$setting" || $setting == '#'* ]] && continue
   args+=(--build-arg "$setting")
 done < "platforms/$name.env"
-podman build --pull=never -f platforms/Containerfile "${args[@]}" -t "localhost/chicken-$name:1" platforms
+recipe=platforms/Containerfile
+if [[ -f platforms/$name.Containerfile ]]; then recipe="platforms/$name.Containerfile"; fi
+podman build --pull=never -f "$recipe" "${args[@]}" -t "localhost/chicken-$name:1" platforms

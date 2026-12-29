@@ -8,7 +8,7 @@ Chicken distributes C, C++ and Rust compilation across spare Linux machines. The
 
 ## Build locally
 
-Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. The image includes Clang, rustc, Cargo, CMake and Ninja. **Upgrading from the first prototype?** Rebuild the image, distribute the same image to every worker and restart the agents.
+Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. **Upgrading?** Rebuild the CLI and images, distribute the same image to every worker for that target and restart the agents.
 
 ```sh
 git clone https://github.com/Nullbytes-Ltd/Chicken.git
@@ -33,7 +33,26 @@ bin/chicken cargo -package arithmetic -lib -o libarithmetic.rlib examples/cargo
 bin/chicken cmake -D DEMO_VALUE=21 -target demo -o cpp-answer examples/cmake
 ```
 
-Chicken uses [Cargo's artifact messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages) and the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html) to locate the output. Select a binary or library when there are multiple choices. The project is built offline in an isolated copy. Include path dependencies and vendored sources in the project root. See the [project guide](docs/projects.md) for workspace selection, dependency setup, remote dispatch and limits.
+The initiator automatically downloads and caches crates.io dependencies and supported CMake `FetchContent` archives. Use `-offline` to require cache hits and `-refresh` to download again. All compiler containers stay isolated from the network. Select a binary or library when there are multiple choices. See the [project guide](docs/projects.md) for supported sources, cache limits and remote dispatch.
+
+## Compilers and target platforms
+
+| Input | Compiler | Build tools |
+|---|---|---|
+| Rust | [rustc](https://doc.rust-lang.org/rustc/) with LLVM | Cargo resolves dependencies and drives compilation |
+| C and C++ | [Clang and Clang++](https://clang.llvm.org/) | CMake configures projects and Ninja schedules commands |
+
+Chicken uses [LLD](https://lld.llvm.org/) by default where supported. The fastest choice depends on the codebase, target and cost of distributing each unit. Small builds can be faster locally.
+
+```sh
+make platforms                     # available recipes
+make platform PLATFORM=linux-arm64  # after make image
+bin/chicken platforms              # installed images
+bin/chicken cargo -platform linux-arm64 -o demo-arm64 examples/cargo
+bin/chicken cmake -platform linux-arm64 -target demo -o demo-cpp examples/cmake
+```
+
+`-platform` selects the output platform. `-target` selects a project binary or CMake target. See the [platform guide](docs/platforms.md) for Linux, Windows and WebAssembly profiles, host requirements and how to add a custom SDK.
 
 ## Build individual files
 
@@ -97,7 +116,7 @@ make test
 make smoke
 ```
 
-`make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl and an available loopback port 7443. It builds the image, launches a temporary authenticated agent and runs the trusted examples. The [Linux workflow](.github/workflows/test.yml) also checks rejection of an incorrectly applied CPU quota.
+`make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl, an available loopback port 7443 and initiator access to crates.io and GitHub. It builds the image, launches a temporary authenticated agent and tests the examples and cache. The [Linux workflow](.github/workflows/test.yml) also checks rejection of an incorrectly applied CPU quota and inspects cross-compiled binaries without running them.
 
 ## License
 

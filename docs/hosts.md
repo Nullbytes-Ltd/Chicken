@@ -30,6 +30,8 @@ podman image inspect --format '{{.Id}}' localhost/chicken:1
 
 Run the same Chicken revision on each host. The CLI and agent resolve the local image tag to an ID at startup. The agent rejects mismatched IDs. Each invocation uses the resolved ID with pulling disabled.
 
+For cross builds, substitute the image tag from the [platform guide](platforms.md), such as `localhost/chicken-linux-arm64:1`. Run `chicken agent -platform linux-arm64` with the usual TLS flags and use `-platform linux-arm64` on the initiator too. Only the initiator needs access to dependency sources. An agent needs a reachable private TLS address and the preloaded image. Its compiler containers use `--network=none`.
+
 ## Connect a worker
 
 Use a dedicated team certificate authority. Keep its signing key off the hosts. Provision a PEM server certificate with `serverAuth` and a DNS or IP subject alternative name matching the URL. Give each builder its own `clientAuth` certificate and private key. Restrict key file permissions to the owning account. The [loopback test](../test/smoke.sh) illustrates provisioning disposable identities.

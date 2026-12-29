@@ -12,6 +12,7 @@ case "$0" in
        read -r linker < /etc/chicken/linker
        set -- "--target=$target" "$@"
        case "$target" in
+         arm-linux-gnueabihf) set -- -march=armv7-a -mfpu=vfpv3-d16 "$@" ;;
          wasm32-wasi) set -- --sysroot=/usr -stdlib=libc++ "$@" ;;
          *-w64-mingw32) set -- "-L/usr/lib/gcc/$target/$(ls /usr/lib/gcc/"$target" | head -n1)" "$@" ;;
        esac

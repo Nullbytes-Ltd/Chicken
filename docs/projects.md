@@ -17,6 +17,21 @@ You can also pass a directory, `Cargo.toml` or `CMakeLists.txt` from elsewhere. 
 
 `-o` defaults to `a.out`, relative to the caller. Choose an existing output directory. Chicken prefers one executable, then a library if there is no executable. An ambiguous selection reports the available names. A failed operation leaves previous output intact. Static archives and Rust libraries are exported without executable permissions.
 
+## Dependency cache
+
+The CLI makes public HTTPS requests from the initiating machine on demand. Every compiler container runs with networking disabled. Only the local project sandbox can ask the initiator for dependencies. The CLI reports downloaded files and cache hits after the build.
+
+```sh
+chicken build -o app ./project
+chicken build -offline -o app ./project
+chicken build -refresh -o app ./project
+```
+
+- The first build stores downloads under `$XDG_CACHE_HOME/chicken/downloads-v1`, normally `~/.cache/chicken/downloads-v1`. Subsequent builds reuse them across projects and target platforms. Compiled outputs, unpacked directories and generated lockfiles remain disposable.
+- `-offline` permits only cached downloads and fails on missing or corrupt data. `-refresh` bypasses the cache. Use it after changing a mutable reference or when a new release is missing from the index. The flags are mutually exclusive. By default, online builds renew sparse index entries after six hours and reuse archives until eviction.
+- Each entry is keyed by its URL and checked with SHA-256. The CLI uses temporary files and atomic replacement. It trims completed entries to 512 MiB by download age. A file can be up to 64 MiB. A project can request up to 1,024 entries with at most four simultaneous transfers and a 30-second timeout per download. Temporary files can require additional space. The project timeout also covers fetching.
+- See the [security model](../SECURITY.md) before building a project. No host package-manager credentials, registry tokens, Git configuration, proxy settings or private keys are passed through.
+
 ## Cargo
 
 ```sh
@@ -28,7 +43,8 @@ chicken cargo -package arithmetic -lib -o libarithmetic.rlib ./workspace
 
 - `-package` selects a workspace package. `-target` selects a binary by its Cargo name. Use `-lib` to build a library instead. `-features` accepts a comma-separated list. `-release` selects the release profile.
 - Point Chicken at the workspace root so all workspace members and path dependencies are in the snapshot. Cargo handles nested modules, build scripts and procedural macros. A lockfile present in the tree is copied. Changes Cargo makes to its copy do not affect your checkout.
-- The sandbox has a fresh Cargo home and uses `cargo build --offline`. For registry or Git dependencies, prepare a [vendored source tree](https://doc.rust-lang.org/cargo/commands/cargo-vendor.html) in the project on a trusted machine. Run `cargo vendor --locked vendor` with an existing lockfile and merge the source configuration it prints into `.cargo/config.toml`. Keep the vendor path relative to the project. Exclude credentials from this file.
+- Each build starts with a fresh Cargo home. Chicken first tries [`cargo fetch --offline`](https://doc.rust-lang.org/cargo/commands/cargo-fetch.html). Existing path and vendored projects can succeed immediately. For crates.io, a temporary loopback [sparse registry](https://doc.rust-lang.org/cargo/reference/registries.html) forwards requests through the project socket. Cargo resolves transitive dependencies and verifies package checksums. The loopback server stops before `cargo build --offline` runs. An existing `Cargo.lock` is enforced with `--locked`. Update an outdated lockfile in your checkout before building.
+- Private registries, arbitrary Git dependencies and custom source replacements that need a network connection require a local path or vendored source. Keep all path dependencies inside the snapshot.
 - Cargo reports outputs through its [JSON artifact messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages). Chicken ignores build-script executables and dependency-only outputs. Rust libraries require matching toolchains when consumed.
 
 ## CMake
@@ -41,7 +57,18 @@ chicken cmake -target math -o libmath.a ./cpp-project/CMakeLists.txt
 
 Chicken configures an out-of-source Ninja build using Clang and Clang++. The default configuration is Debug. Use `-release` for Release and repeat `-D NAME=value` for project cache variables. Select the logical target name with `-target`, even when the file is renamed with `OUTPUT_NAME`. Chicken reads the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html) and builds the selected target with its dependencies.
 
-Include required sources and generated-file templates. Network downloads are disabled. Supply dependencies locally or install development packages in a reviewed compiler image shared by every host. The exported artifact does not bundle runtime libraries, assets or an install tree.
+Chicken installs a [dependency provider](https://cmake.org/cmake/help/latest/command/cmake_language.html#dependency-providers) for [`FetchContent_MakeAvailable`](https://cmake.org/cmake/help/latest/module/FetchContent.html). It supports public GitHub and GitLab HTTPS archive URLs and `GIT_REPOSITORY` with a `GIT_TAG` on those services. Git sources are downloaded as snapshots. Prefer immutable commits or an archive with a verified `URL_HASH`. CMake checks the declared hash again on a cache hit.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(fmt
+  GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+  GIT_TAG 11.1.4)
+FetchContent_MakeAvailable(fmt)
+target_link_libraries(my_app PRIVATE fmt::fmt-header-only)
+```
+
+Git history, submodules, release asset redirects, package-manager bootstraps, custom download commands and `ExternalProject` downloads are outside this provider. `find_package` still searches the image and project. Install required development packages and platform SDKs in a reviewed [target image](platforms.md). The exported artifact does not bundle runtime libraries, assets or an install tree.
 
 ## Remote compilation
 

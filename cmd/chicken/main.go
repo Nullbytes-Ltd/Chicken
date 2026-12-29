@@ -24,6 +24,7 @@ const usage = `Chicken · distributed compilation for Linux
 
   chicken init                 create the host policy and credit ledger
   chicken status               show policy and current pool balance
+  chicken platforms            list installed target images
   chicken build [-o FILE] [-workers local,https://host:7443] [TLS flags] FILE...
   chicken build [-release] [-target NAME] [-o FILE] [DIRECTORY | MANIFEST]
   chicken cargo [-package NAME] [-features LIST] [-lib | -target BIN] [DIRECTORY]
@@ -84,18 +85,31 @@ func run(ctx context.Context, args []string) error {
 				flags.Func("D", "CMake cache entry NAME=value (repeatable)", func(s string) error { opts.Defines = append(opts.Defines, s); return nil })
 			}
 		}
-	case "init", "status":
+	case "init", "status", "platforms":
 	default:
 		return fmt.Errorf("unknown command %q, see chicken help", sub)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (sub == "agent" || sub == "init" || sub == "status") && flags.NArg() != 0 {
+	if (sub == "agent" || sub == "init" || sub == "status" || sub == "platforms") && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getuid() <= 0 {
 		return errors.New("use a non-root Linux account with rootless Podman and cgroup v2")
+	}
+	if sub == "platforms" {
+		names, err := sandbox.Installed(ctx)
+		if err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return errors.New("no Chicken images installed, run make image first")
+		}
+		for _, name := range names {
+			fmt.Println(name)
+		}
+		return nil
 	}
 	home, err := os.UserConfigDir()
 	if err != nil {

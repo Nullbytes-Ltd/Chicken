@@ -38,7 +38,7 @@ for project in rust-deps cmake-deps; do
   time "$chicken" build "${tls[@]}" -workers "$url" -o "$out" "$tmp/$project" 2>&1 | tee "$tmp/cold"
   grep -E 'Dependencies: [1-9][0-9]* downloaded' "$tmp/cold"
   echo "Cache only $project"
-  time "$chicken" build -offline -o "$out.offline" "$tmp/$project" 2>&1 | tee "$tmp/warm"
+  time "$chicken" build -offline "${tls[@]}" -workers "$url" -o "$out.offline" "$tmp/$project" 2>&1 | tee "$tmp/warm"
   grep -E 'Dependencies: 0 downloaded, [1-9][0-9]* cache hits' "$tmp/warm"
   test -s "$out" && test -s "$out.offline"
 done

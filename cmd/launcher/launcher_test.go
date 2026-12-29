@@ -20,6 +20,7 @@ func TestClangPlan(t *testing.T) {
 }
 
 func TestRustPlan(t *testing.T) {
+	t.Setenv("CHICKEN_RUST_TARGET", "")
 	args := strings.Fields("--crate-name example --edition=2021 nested/src/lib.rs --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C extra-filename=-abcd -C metadata=0123 --out-dir /build/out/debug/deps")
 	p, ok := planRust(args)
 	if !ok || p.suffix != "-abcd" || !slices.Contains(p.metadata, "--emit=dep-info,metadata") || !slices.Contains(p.flags, "-Cmetadata=0123") {
@@ -29,5 +30,15 @@ func TestRustPlan(t *testing.T) {
 		if _, ok = planRust(append(args, strings.Fields(extra)...)); ok {
 			t.Errorf("did not keep %s local", extra)
 		}
+	}
+	t.Setenv("CHICKEN_RUST_TARGET", "aarch64-unknown-linux-gnu")
+	if _, ok := planRust(args); ok {
+		t.Fatal("host crate sent to a cross compiler")
+	}
+	if _, ok := planRust(append(args, "--target", "aarch64-unknown-linux-gnu", "-C", "linker=/usr/local/bin/clang")); !ok {
+		t.Fatal("cross library stayed local")
+	}
+	if _, ok := planRust(append(args, "--target", "x86_64-unknown-linux-gnu")); ok {
+		t.Fatal("mismatched target")
 	}
 }

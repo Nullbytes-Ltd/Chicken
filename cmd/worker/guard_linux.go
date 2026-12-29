@@ -3,10 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
 func limits(name string, count int) ([]int64, error) {
@@ -42,6 +45,18 @@ func checkSandbox() error {
 	if err = checkPrivileges(string(status)); err != nil {
 		return err
 	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return err
+	}
+	if err = checkNetwork(interfaces); err != nil {
+		return err
+	}
+	if len(os.Args) == 3 {
+		if _, err := os.Lstat(job.RelaySocket); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("project socket visible in compiler sandbox")
+		}
+	}
 	cpu, e1 := strconv.ParseInt(os.Args[1], 10, 32)
 	mem, e2 := strconv.ParseInt(os.Args[2], 10, 32)
 	if e1 != nil || e2 != nil || cpu <= 0 || mem <= 0 {
@@ -64,6 +79,15 @@ func checkSandbox() error {
 		}
 	}
 	return syscall.Setpriority(syscall.PRIO_PROCESS, 0, 19)
+}
+
+func checkNetwork(interfaces []net.Interface) error {
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback == 0 {
+			return errors.New("worker requires loopback-only networking")
+		}
+	}
+	return nil
 }
 
 func checkPrivileges(status string) error {

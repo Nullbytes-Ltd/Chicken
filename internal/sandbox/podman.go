@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,31 @@ func imageFor(platform string) (string, error) {
 		return "", errors.New("invalid platform name (use lowercase letters, digits and hyphens)")
 	}
 	return "localhost/chicken-" + platform + ":1", nil
+}
+
+func Installed(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "podman", "--remote=false", "images", "--format", "{{.Repository}}:{{.Tag}}").Output()
+	if err != nil {
+		return nil, fmt.Errorf("list local Podman images: %w", err)
+	}
+	return installedNames(string(out)), nil
+}
+
+func installedNames(tags string) []string {
+	var names []string
+	for _, tag := range strings.Fields(tags) {
+		name := strings.TrimSuffix(strings.TrimPrefix(tag, "localhost/chicken-"), ":1")
+		if tag == "localhost/chicken:1" {
+			name = "native"
+		}
+		if valid, err := imageFor(name); err == nil && valid == tag {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
