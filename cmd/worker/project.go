@@ -74,7 +74,7 @@ func runProject(j job.Job) error {
 func tool(name string, args ...string) *exec.Cmd {
 	cmd := exec.Command("/usr/bin/"+name, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8",
-		"CARGO_HOME=/tmp/cargo", "CARGO_NET_OFFLINE=true", "CARGO_INCREMENTAL=0",
+		"CARGO_HOME=/build/cargo", "CARGO_NET_OFFLINE=true", "CARGO_INCREMENTAL=0",
 		"CC=/usr/bin/clang", "CXX=/usr/bin/clang++"}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -133,7 +133,12 @@ type cargoMessage struct {
 }
 
 func cargo(o job.Options) (string, error) {
+	config, err := fetchCargo()
+	if err != nil {
+		return "", err
+	}
 	args := []string{"build", "--offline", "--message-format=json-render-diagnostics", "--target-dir", buildRoot, "--jobs", strconv.Itoa(o.Jobs)}
+	args = append(args, config...)
 	if o.Release {
 		args = append(args, "--release")
 	}
@@ -149,7 +154,7 @@ func cargo(o job.Options) (string, error) {
 		args = append(args, "--features", o.Features)
 	}
 	cmd := tool("cargo", args...)
-	if _, err := os.Stat(job.RelaySocket); err == nil {
+	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
 		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER=/usr/local/bin/launcher")
 	}
 	cmd.Stdout = nil
@@ -215,11 +220,11 @@ func cmake(o job.Options) (string, error) {
 	if o.Release {
 		profile = "Release"
 	}
-	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"}
+	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/etc/chicken/provider.cmake"}
 	for _, def := range o.Defines {
 		args = append(args, "-D"+def)
 	}
-	if _, err := os.Stat(job.RelaySocket); err == nil {
+	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
 		args = append(args, "-DCMAKE_C_COMPILER_LAUNCHER=/usr/local/bin/launcher", "-DCMAKE_CXX_COMPILER_LAUNCHER=/usr/local/bin/launcher")
 	}
 	if err := tool("cmake", args...).Run(); err != nil {

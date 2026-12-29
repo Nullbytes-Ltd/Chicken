@@ -87,5 +87,6 @@ grep -F "$url  clang-ii  " "$tmp/cmake.log"
   -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
 test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
+source test/dependencies.sh
 "$chicken" status
 echo "Passed explicit sources, Cargo workspaces and CMake targets with local and remote workers."

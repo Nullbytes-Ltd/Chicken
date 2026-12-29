@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,10 +27,11 @@ const imageTag = "localhost/chicken:1"
 var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 type Runtime struct {
-	ID     string
-	Policy pool.Policy
-	Relay  remote.Runner
-	path   string
+	ID           string
+	Policy       pool.Policy
+	Relay        remote.Runner
+	Dependencies http.Handler
+	path         string
 }
 
 func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
@@ -120,7 +122,10 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, err
 		// The separate executable scratch mount only exists on the initiator.
 		extra := []string{"--tmpfs=/build:rw,nosuid,nodev,exec,size=384m,mode=1777"}
 		if r.Relay != nil {
-			relayDir, closeRelay, err := remote.ListenRelay(ctx, dir, j.Project.Jobs, r.Relay)
+			extra = append(extra, "--env=CHICKEN_DISTRIBUTE=1")
+		}
+		if r.Relay != nil || r.Dependencies != nil {
+			relayDir, closeRelay, err := remote.ListenRelay(ctx, dir, j.Project.Jobs, r.Relay, r.Dependencies)
 			if err != nil {
 				return nil, err
 			}

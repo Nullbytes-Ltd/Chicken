@@ -13,10 +13,10 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 )
 
-// ListenRelay exposes only a per-build compiler socket to the initiating
+// ListenRelay exposes a per-build service socket to the initiating
 // sandbox. Its parent directory is 0700 on the host. The nested directory
 // and socket must be accessible to the container's subordinate UID.
-func ListenRelay(ctx context.Context, parent string, count int, run Runner) (string, func(), error) {
+func ListenRelay(ctx context.Context, parent string, count int, run Runner, downloads http.Handler) (string, func(), error) {
 	dir := filepath.Join(parent, "relay")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return "", nil, err
@@ -34,10 +34,17 @@ func ListenRelay(ctx context.Context, parent string, count int, run Runner) (str
 		return "", nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	mux := http.NewServeMux()
+	if run != nil {
+		mux.Handle("/compile", relayHandler(run))
+	}
+	if downloads != nil {
+		mux.Handle("/deps", downloads)
+	}
 	s := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ReadTimeout: 10 * time.Second, WriteTimeout: 340 * time.Second, MaxHeaderBytes: 4096,
-		Handler: relayHandler(run),
+		Handler: mux,
 	}
 	s.SetKeepAlivesEnabled(false)
 	go s.Serve(limitedListener{l, make(chan struct{}, count+1)})

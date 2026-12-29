@@ -28,6 +28,8 @@ func main() {
 	var done bool
 	var err error
 	switch name := filepath.Base(compiler); {
+	case compiler == "--download":
+		done, err = true, download(args)
 	case name == "rustc":
 		done, err = rust(compiler, args)
 	case name == "clang" || strings.HasPrefix(name, "clang-"):

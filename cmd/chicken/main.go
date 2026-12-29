@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/build"
+	"github.com/Nullbytes-Ltd/Chicken/internal/deps"
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
@@ -30,6 +31,7 @@ const usage = `Chicken · distributed compilation for Linux
   chicken agent [-listen 127.0.0.1:7443] [TLS flags]
 
 TLS flags: -ca CA.pem -cert ID.pem -key ID.key
+Project downloads: -offline (cache only) or -refresh (ignore cached copies)
 Without files, build detects Cargo.toml or CMakeLists.txt in the current
 directory. Pass options before paths. Only the initiator links.
 `
@@ -55,6 +57,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet(sub, flag.ContinueOnError)
 	var id remote.Identity
 	var opts job.Options
+	var offline, refresh bool
 	var output, workers, listen string
 	switch sub {
 	case "agent", "build", job.Cargo, job.CMake:
@@ -65,6 +68,8 @@ func run(ctx context.Context, args []string) error {
 			flags.StringVar(&listen, "listen", "127.0.0.1:7443", "agent address")
 		} else {
 			flags.StringVar(&output, "o", "a.out", "artifact path")
+			flags.BoolVar(&offline, "offline", false, "use only cached project dependencies")
+			flags.BoolVar(&refresh, "refresh", false, "download fresh project dependencies")
 			flags.StringVar(&workers, "workers", "local", "comma-separated local or HTTPS lanes")
 			flags.StringVar(&opts.Target, "target", "", "Cargo binary or CMake target")
 			flags.BoolVar(&opts.Release, "release", false, "use the release profile")
@@ -149,10 +154,20 @@ func run(ctx context.Context, args []string) error {
 		}
 		relay, report := build.Dispatch(lanes, os.Stderr)
 		r.Relay = relay
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			return err
+		}
+		cache, err := deps.Open(filepath.Join(dir, "chicken", "downloads-v1"), offline, refresh)
+		if err != nil {
+			return err
+		}
+		defer cache.Close()
+		r.Dependencies = cache
 		defer report()
 		return build.Project(ctx, j, output, local, os.Stderr)
 	}
-	if opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
+	if offline || refresh || opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
 		return errors.New("project options require a Cargo or CMake project")
 	}
 	return build.Build(ctx, flags.Args(), output, lanes, local, os.Stderr)
