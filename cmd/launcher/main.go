@@ -76,21 +76,29 @@ func main() {
 // the parent PATH. Place the project shell only in the pinned Cargo
 // layout for host build scripts. os.Link never replaces an existing file.
 func buildScriptShell(scratch string, args []string) error {
+	path := buildScriptShellPath(scratch, args)
+	if path == "" {
+		return nil
+	}
+	return os.Link(filepath.Join(scratch, "project-shell.exe"), path)
+}
+
+func buildScriptShellPath(scratch string, args []string) string {
 	i := slices.Index(args, "-o")
 	if i < 0 || i+1 >= len(args) || !filepath.IsAbs(scratch) {
-		return nil
+		return ""
 	}
 	root := filepath.Join(scratch, "out")
 	rel, err := filepath.Rel(root, args[i+1])
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil
+		return ""
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	if len(parts) != 6 || (parts[0] != "debug" && parts[0] != "release") || parts[1] != "build" ||
 		parts[4] != "out" || !strings.HasPrefix(parts[5], "build_script_") || !strings.HasSuffix(parts[5], ".exe") {
-		return nil
+		return ""
 	}
-	return os.Link(filepath.Join(scratch, "project-shell.exe"), filepath.Join(root, filepath.Dir(rel), "cmd.exe"))
+	return filepath.Join(root, filepath.Dir(rel), "cmd.exe")
 }
 
 func local(compiler string, args []string) error {
