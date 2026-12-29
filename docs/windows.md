@@ -39,6 +39,8 @@ The initiator negotiates the toolchain and isolation requirements over mutual TL
 
 CMake uses MinGW Makefiles, Clang and LLD. Cargo uses rustc and a Clang/LLD linker helper with Rust's self-contained startup files. LPAC also blocks loopback TCP, so the Windows worker uses an offline Cargo local registry. It requests missing index entries and crate archives through the project pipe. This adapter relies on Cargo's missing-package diagnostics and may reject projects that need other registries or different diagnostics. Keep the pinned tool versions. See the [cache guide](projects.md#dependency-cache) for `-offline` and `-refresh`.
 
+When the host offers Cargo, [distributed `cc` builds](projects.md#native-code-in-cargo-build-scripts) use the SDK's `chicken-clang.exe` and `chicken-clang++.exe` launchers. Install the updated SDK on participating PCs. Workers need the matching compiler operations and can contribute even when their own LPAC probe disables local projects.
+
 ## Isolation and limits
 
 - Strict is the only supported policy. Existing configurations without a mode are Strict. `allow_busy` affects only the sampled CPU and memory checks.

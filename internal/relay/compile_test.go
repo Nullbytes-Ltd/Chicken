@@ -5,14 +5,20 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Nullbytes-Ltd/Chicken/internal/build"
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
 )
 
 // Re-exec just this test to exercise the real pipe and size cutoff.
@@ -89,5 +95,65 @@ func TestCompilerReplies(t *testing.T) {
 		if _, err := compile(context.Background(), c, job.Job{Kind: job.Cargo}); err == nil || calls != 1 {
 			t.Fatal("project sent to compile endpoint")
 		}
+	}
+}
+
+// Exercise the real relay and scheduler with two independent worker lanes.
+// The burst exceeds the number of open relay connections. The first unit
+// on each lane waits for the other to prove both are in flight.
+func TestConcurrentNativeRequests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready atomic.Int32
+	both := make(chan struct{})
+	lane := func(name string) build.Worker {
+		var once sync.Once
+		return build.Worker{Name: name, Run: func(ctx context.Context, j job.Job) job.Result {
+			once.Do(func() {
+				if ready.Add(1) == 2 {
+					close(both)
+				}
+			})
+			select {
+			case <-both:
+			case <-ctx.Done():
+				return job.Result{Error: ctx.Err().Error()}
+			}
+			if len(j.Files) != 0 || j.Project != nil || j.Kind != job.PreC && j.Kind != job.PreCPP {
+				return job.Result{Error: "unexpected input"}
+			}
+			return job.Result{Data: append([]byte("object:"), j.Input.Data...), Credits: 3}
+		}}
+	}
+	var log bytes.Buffer
+	run, report := build.Dispatch([]build.Worker{lane("one"), lane("two")}, &log)
+	stop := remote.ServeRelay(ctx, l, 2, run, nil)
+	defer stop()
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp4", l.Addr().String())
+	}}}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			j := job.Job{Kind: job.PreC, Input: job.File{Name: "unit.i", Data: []byte{byte('a' + i)}}}
+			if i%2 == 1 {
+				j.Kind, j.Input.Name = job.PreCPP, "unit.ii"
+			}
+			got, err := compile(ctx, c, j)
+			if err != nil || string(got) != "object:"+string(j.Input.Data) {
+				t.Errorf("unit %d: %s %v", i, got, err)
+			}
+		}()
+	}
+	wg.Wait()
+	report()
+	if !strings.Contains(log.String(), "remote  8 operations  24 credits") {
+		t.Error(log.String())
 	}
 }

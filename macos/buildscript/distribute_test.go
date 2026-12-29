@@ -29,6 +29,11 @@ func TestNativeObject(t *testing.T) {
 	if nativeObject(b[:32]) || nativeObject([]byte("!<arch>\n")) {
 		t.Fatal("truncated object or archive accepted")
 	}
+	put(b[16:], 2)
+	if nativeObject(b) {
+		t.Fatal("invalid Mach-O command count accepted")
+	}
+	put(b[16:], 1)
 	put(b[4:], uint32(other))
 	if nativeObject(b) {
 		t.Fatal("wrong CPU accepted")

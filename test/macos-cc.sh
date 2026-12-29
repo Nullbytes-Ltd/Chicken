@@ -82,7 +82,7 @@ test "$(grep -Fc "$url  clang-i  unit.i " "$tmp/mixed.log")" = 1
 # Count both distributed and explicitly oversized C++ units.
 cpp_count=$(grep -Fc "$url  clang-ii  unit.ii " "$tmp/mixed.log")
 if [[ "$cpp_count" = 1 ]]; then
-  grep -F '1 preprocessed unit(s) exceeded 2 MiB' "$tmp/mixed.log"
+  grep -Fq '1 preprocessed unit exceeded 2 MiB' "$tmp/mixed.log"
 else
   test "$cpp_count" = 2
 fi

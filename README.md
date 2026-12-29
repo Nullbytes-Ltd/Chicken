@@ -65,6 +65,8 @@ bin/chicken cmake -D DEMO_VALUE=21 -target demo -o cpp-answer examples/cmake
 
 The initiator automatically downloads and caches crates.io dependencies and supported CMake `FetchContent` archives. Use `-offline` to require cache hits and `-refresh` to download again. All compiler containers stay isolated from the network. Select a binary or library when there are multiple choices. See the [project guide](docs/projects.md) for supported sources, cache limits and remote dispatch.
 
+Use `-workers` with the [Cargo `cc` example](examples/cargo-cc) to distribute eligible native C and C++ source files. Chicken runs `build.rs`, expands headers, assembles static libraries and links on the initiating machine. See [distributed Cargo builds](docs/projects.md#native-code-in-cargo-build-scripts) for the command and limits.
+
 ## Compilers and target platforms
 
 | Input | Compiler | Build tools |

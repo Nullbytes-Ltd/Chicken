@@ -42,7 +42,7 @@ chicken cargo -package arithmetic -lib -o libarithmetic.rlib ./workspace
 ```
 
 - `-package` selects a workspace package. `-target` selects a binary by its Cargo name. Use `-lib` to build a library instead. `-features` accepts a comma-separated list. `-release` selects the release profile.
-- Point Chicken at the workspace root so all workspace members and path dependencies are in the snapshot. Cargo handles nested modules, build scripts and procedural macros on Linux. On macOS, [sandboxed build scripts](macos.md#cargo-build-scripts) can use a [subset of `cc::Build`](macos.md#native-c-and-c-dependencies) to compile static C and C++ libraries on the initiator. A lockfile present in the tree is copied. Changes Cargo makes to its copy do not affect your checkout.
+- Point Chicken at the workspace root so all workspace members and path dependencies are in the snapshot. Cargo handles nested modules, build scripts and procedural macros on Linux. On macOS, [sandboxed build scripts](macos.md#cargo-build-scripts) can use a [subset of `cc::Build`](macos.md#native-c-and-c-dependencies) to build static C and C++ libraries from local or distributed objects. A lockfile present in the tree is copied. Changes Cargo makes to its copy do not affect your checkout.
 - Each build starts with a fresh Cargo home. Chicken first tries [`cargo fetch --offline`](https://doc.rust-lang.org/cargo/commands/cargo-fetch.html). Existing path and vendored projects can succeed immediately. For crates.io, a temporary loopback [sparse registry](https://doc.rust-lang.org/cargo/reference/registries.html) forwards requests through the project socket. Cargo resolves transitive dependencies and verifies package checksums. The loopback server stops before `cargo build --offline` runs. An existing `Cargo.lock` is enforced with `--locked`. Update an outdated lockfile in your checkout before building.
 - Private registries, arbitrary Git dependencies and custom source replacements that need a network connection require a local path or vendored source. Keep all path dependencies inside the snapshot.
 - Cargo reports outputs through its [JSON artifact messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages). Chicken ignores build-script executables and dependency-only outputs. Rust libraries require matching toolchains when consumed.
@@ -89,11 +89,31 @@ The build system runs inside one local pool slot. Each listed worker provides on
 | Stage | Initiating sandbox | Eligible remote work |
 | --- | --- | --- |
 | Cargo | Resolves dependencies, runs scripts and macros, creates metadata, builds binaries and links | Code generation for self-contained Rust libraries. The [rustc wrapper](https://doc.rust-lang.org/cargo/reference/environment-variables.html) reads dep-info to collect the required Rust modules. |
+| Cargo `cc` | Runs `build.rs`, generates headers, preprocesses C and C++, archives objects and links | Clang or Clang++ compiles one preprocessed source file per request. |
 | CMake | Configures targets, generates files, preprocesses with project flags, archives and links | The [compiler launcher](https://cmake.org/cmake/help/latest/prop_tgt/LANG_COMPILER_LAUNCHER.html) sends preprocessed C and C++ units and validated code-generation flags. |
 
 Jobs that require unsupported flags, excessive input, external Rust crates via `--extern`, environment-dependent Rust inputs or non-Rust include files stay local. A binary-only Cargo package may do all its work locally. The CLI reports remote operations and charges separately. Agent errors fail the build without silently resubmitting to another machine.
 
 The local pool bills the whole project as one operation, including time waiting for remote replies. Each remote compile also uses its own host's credits. For a loopback test, the local agent needs an additional free slot. The [host policy](hosts.md#allocate-capacity) sets the timeout for the **whole** local project, 45 seconds by default.
+
+### Native code in Cargo build scripts
+
+Use the same `-workers` and TLS settings as other project builds. No changes to a supported `build.rs` are needed. Rebuild the matching Linux image (`make image`), macOS bundle (`make macos`) or Windows SDK on participating machines after an upgrade.
+
+```sh
+chicken cargo -workers https://worker1.team.example:7443,https://worker2.team.example:7443 \
+  -ca ca.pem -cert builder.pem -key builder.key \
+  -o native-answer examples/cargo-cc
+./native-answer
+```
+
+The [example](../examples/cargo-cc/build.rs) generates a header and links C and C++ into a Rust binary that prints `42`. Add `-offline` once the initiating machine has cached the dependencies. Remote compilers always run offline. The agent handles authenticated compiler requests independently of the dependency cache.
+
+1. Cargo runs the build script on the initiator. On Linux and supported Windows hosts, Chicken sets `CC` and `CXX` to its Clang wrappers for distributed builds. The [macOS WASI adapter](macos.md#native-c-and-c-dependencies) uses the signed helper instead. Compiler probes, archiver calls and linking stay local. Scripts that bypass the wrappers on Linux or Windows may compile locally.
+2. The initiator expands macros, generated files and headers with its own toolchain. Each eligible file becomes a `clang-i` or `clang-ii` operation. The worker receives a single `unit.i` or `unit.ii` and validated compiler options. Expanded source can contain header text, macro values and path information. Only select workers trusted with this data.
+3. The initiator collects the object files, produces each static archive in the project sandbox and performs the final link. The log shows each remote operation and its credits. Add `local,` before the worker list to share work with the initiator. Omit `-workers` to keep everything local.
+
+An expanded file over 2 MiB stays local. This can happen with large C++ standard library headers. Chicken reports oversized units separately. The 8 MiB result limit still applies to every remote object. A refused, failed or malformed worker response stops the build. Chicken leaves the previous exported artifact untouched.
 
 ## Snapshot and trust boundaries
 

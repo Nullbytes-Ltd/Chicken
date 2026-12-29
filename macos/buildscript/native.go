@@ -181,7 +181,8 @@ func nativeObject(data []byte) bool {
 	u32 := binary.LittleEndian.Uint32
 	return len(data) >= 32 && len(data) <= job.MaxObject && u32(data) == macho.Magic64 &&
 		u32(data[4:]) == uint32(cpu) && u32(data[12:]) == uint32(macho.TypeObj) &&
-		u32(data[16:]) > 0 && uint64(u32(data[20:])) <= uint64(len(data)-32)
+		u32(data[16:]) > 0 && u32(data[16:]) <= u32(data[20:])/8 &&
+		uint64(u32(data[20:])) <= uint64(len(data)-32)
 }
 
 // The compiler sees only private regular files. In particular it cannot

@@ -121,7 +121,17 @@ Cargo still resolves, caches and checks the registry dependency. For host-side `
 - `std`, warning, optimization, debug and PIC settings use a [fixed option list](../macos/buildscript/cc.go). Unknown required flags fail. `flag_if_supported` skips options outside this list without running a compiler probe. The selected Apple Clang must understand the remaining options.
 - Custom compilers, archivers, plugins, response files, arbitrary output paths, assembly inputs and command execution are unsupported. The adapter ignores host `CC`, `CXX`, `AR` and flag variables.
 
-The signed project helper on the **initiating Mac** validates each archive request and compiles private copies using the packaged Apple Clang or Clang++ paths, the selected SDK and Apple `libtool -static`. Header lookup is restricted to the staged inputs, SDK and toolchain. The build never sends this work to a remote worker. The script stays in WASI and receives no subprocess handle. The existing project resource policy and deadline apply.
+The signed project helper on the **initiating Mac** validates each archive request and preprocesses private copies using Apple Clang or Clang++ and the selected SDK. Header lookup is restricted to the staged inputs, SDK and toolchain. The script stays in WASI and receives no subprocess handle or relay access. The existing project resource policy and deadline apply.
+
+To [distribute native compilation](projects.md#native-code-in-cargo-build-scripts) after warming the cache above, select a matching Mac agent with the same toolchain fingerprint.
+
+```sh
+bin/chicken cargo -offline -workers https://10.0.0.8:7443 \
+  -ca /keys/ca.pem -cert /keys/client.pem -key /keys/client.key \
+  -o answer-remote examples/cargo-cc
+```
+
+Only the signed helper submits eligible preprocessed `cc` units through the project relay. It runs one local Clang process at a time per script and overlaps up to four units per archive, bounded by the Cargo job count. The scheduler shares the configured lanes with Rust compilation. Files above the 2 MiB input limit stay local. The helper checks returned Mach-O object headers against the native architecture, preserves the source order and runs Apple `libtool -static` locally. Cargo and rustc link on the initiator.
 
 Each script has a budget of 16 archive requests and 64 source compilations in total. Each request accepts at most 32 KiB and 128 fields. Its package and generated files together must fit within 8,192 entries and 48 MiB, including earlier archives. Each resulting archive must fit within 32 MiB. An existing output is never overwritten.
 

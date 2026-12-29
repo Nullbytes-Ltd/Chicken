@@ -69,14 +69,18 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 		s.Close()
 		l.Close()
 		if n := oversized.Load(); n > 0 {
-			fmt.Fprintf(os.Stderr, "local  %d preprocessed unit(s) exceeded %d MiB and stayed on the initiator\n", n, job.MaxInput>>20)
+			unit := "unit"
+			if n != 1 {
+				unit = "units"
+			}
+			fmt.Fprintf(os.Stderr, "local  %d preprocessed %s exceeded %d MiB and stayed on the initiator\n", n, unit, job.MaxInput>>20)
 		}
 	}
 }
 
 // Cargo may run several scripts and rustc wrappers at once. Leave excess
-// connections in the private listener's backlog rather than resetting a
-// valid request when all project slots are busy. Public TLS listeners
+// connections in the private listener's backlog while all project slots
+// are busy. Public TLS listeners
 // continue to reject excess connections before the handshake.
 type projectListener struct {
 	net.Listener
