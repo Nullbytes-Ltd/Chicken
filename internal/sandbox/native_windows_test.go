@@ -40,6 +40,7 @@ func TestWindowsProjectCapabilities(t *testing.T) {
 	}
 	check("strict-v2 cargo cmake", true, true)
 	check("strict-v2 cmake", false, true)
+	check("strict-v2", false, false)
 	check("strict-v2 cargo", true, false)
 	check("strict-v2", false, false)
 	check("strict-no-nul", false, false)
@@ -311,6 +312,9 @@ for %%i in (one two three) do (
     call inner.bat || exit /b 31
 )
 (echo more & echo discarded) >NUL 2>&1
+echo input | findstr input >NUL || exit /b 33
+type NUL >empty || exit /b 34
+copy NUL other >NUL || exit /b 35
 echo !msg!
 echo ^>NUL
 exit /b 23
@@ -356,6 +360,20 @@ fn main() {
     let null=std::ptr::null_mut();
     let pipe=std::env::var("CHICKEN_NUL").unwrap();
     assert!(pipe.starts_with(r"\\.\pipe\LOCAL\ck-"));
+    // Exhaust the fixed pool before any client closes. A busy pool must
+    // reject a 33rd open instead of allocating more resources.
+    let mut clients:Vec<_>=(0..32).map(|_| File::open(&pipe).unwrap()).collect();
+    assert_eq!(File::open(&pipe).unwrap_err().raw_os_error(),Some(231));
+    for f in &mut clients {assert_eq!(f.read(&mut [0;16]).unwrap(),0);}
+    drop(clients);
+    // Disconnect and relisten complete asynchronously after the last close.
+    for _ in 0..100 {
+        match File::open(&pipe) {
+            Ok(_) => break,
+            Err(e) if e.raw_os_error()==Some(231) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => panic!("reopen: {e}"),
+        }
+    }
     for _ in 0..64 {
         let mut f=OpenOptions::new().read(true).write(true).open(&pipe).unwrap();
         f.write_all(&[1; 16*1024]).unwrap();
@@ -395,6 +413,8 @@ fn main() {
     assert_eq!(batch.status.code(),Some(23),"{batch:?}");
     assert_eq!(batch.stdout,b"visible\r\n>NUL\r\n","{batch:?}");
     assert!(batch.stderr.is_empty(),"{batch:?}");
+    assert!(fs::read("empty").unwrap().is_empty());
+    assert!(fs::read("other").unwrap().is_empty());
     let chain=std::process::Command::new(&shell).args(["/d","/c","echo discarded >NUL && echo visible"]).output().unwrap();
     assert!(chain.status.success() && chain.stdout==b"visible\r\n" && chain.stderr.is_empty(),"{chain:?}");
     let exit=std::process::Command::new(&shell).args(["/d","/c","exit /b 17 2>nul"]).status().unwrap();

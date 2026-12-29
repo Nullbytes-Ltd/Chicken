@@ -88,11 +88,13 @@ func startNullPipe() error {
 		for {
 			i, err := windows.WaitForMultipleObjects(events, false, windows.INFINITE)
 			if err != nil || i >= uint32(len(pool)) {
-				return
+				fmt.Fprintf(os.Stderr, "wait for private stream (%d): %v\n", i, err)
+				os.Exit(1)
 			}
 			p := &pool[i]
-			if windows.ResetEvent(p.connect.HEvent) != nil {
-				return
+			if err := windows.ResetEvent(p.connect.HEvent); err != nil {
+				fmt.Fprintln(os.Stderr, "reset private stream:", err)
+				os.Exit(1)
 			}
 			go p.serve()
 		}

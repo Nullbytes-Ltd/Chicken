@@ -72,6 +72,19 @@ func stageProjectShell() error {
 // the isolation checks. Never grant a project relay for these fixed inputs.
 func probeWindowsProjects() error {
 	probe := "strict-v2"
+	// Exercise the actual command processor and stream inside the probe's
+	// disposable container. Withhold both project kinds on incompatibility.
+	if !winbatch.ValidPipe(os.Getenv("CHICKEN_NUL")) {
+		_, err := fmt.Print(probe)
+		return err
+	}
+	shell := exec.Command(filepath.Join(os.Getenv("CHICKEN_SDK"), "shell", "cmd.exe"),
+		"/d", "/c", "type NUL >NUL && echo ready")
+	shell.Stdin = os.Stdin
+	if out, err := shell.Output(); err != nil || strings.TrimSpace(string(out)) != "ready" {
+		_, err = fmt.Print(probe)
+		return err
+	}
 	files := map[string]string{
 		"Cargo.toml":  "[package]\nname=\"probe\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[lib]\npath=\"lib.rs\"\n",
 		"lib.rs":      "",
@@ -137,7 +150,7 @@ func runProject(j job.Job) error {
 		if runtime.GOOS == "windows" {
 			switch strings.ToLower(filepath.Ext(f.Name)) {
 			case ".bat", ".cmd":
-				body, err := winbatch.Rewrite(string(f.Data), os.Getenv("CHICKEN_NUL"), spare)
+				body, err := winbatch.Rewrite(string(f.Data), os.Getenv("CHICKEN_NUL"), os.Getenv("CHICKEN_SDK"), spare)
 				if err != nil {
 					return fmt.Errorf("stage %s: %w", f.Name, err)
 				}

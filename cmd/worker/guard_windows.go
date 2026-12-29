@@ -50,8 +50,13 @@ func checkSandbox() error {
 	if !os.IsPermission(err) {
 		return fmt.Errorf("cannot verify SDK permissions: %w", err)
 	}
-	if os.Getenv("CHICKEN_PIPE") != "" {
+	probe := len(os.Args) == 2 && os.Args[1] == "--probe"
+	if probe || os.Getenv("CHICKEN_PIPE") != "" {
 		if err := startNullPipe(); err != nil {
+			// A host without private streams can still compile single units.
+			if probe {
+				return nil
+			}
 			return fmt.Errorf("private null streams: %w", err)
 		}
 	}

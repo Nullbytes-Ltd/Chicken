@@ -82,12 +82,10 @@ func splitNull(raw string) (string, streams) {
 
 // Preserve the raw command including cmd's outer /S /C quotation pair.
 func projectCommand(raw, pipe string) (string, streams, error) {
-	if cmd, null := splitNull(raw); null != (streams{}) {
-		return cmd, null, nil
-	}
+	raw, null := splitNull(raw)
 	prefix := invocation.FindString(raw)
-	if prefix == "" || !strings.ContainsAny(raw, "<>") {
-		return raw, streams{}, nil
+	if prefix == "" {
+		return raw, null, nil
 	}
 	i, j := len(prefix), len(strings.TrimRight(raw, " \t"))
 	if j > i+1 && raw[i] == '"' && raw[j-1] == '"' {
@@ -97,11 +95,11 @@ func projectCommand(raw, pipe string) (string, streams, error) {
 	if j <= i {
 		return raw, streams{}, nil
 	}
-	body, err := winbatch.Rewrite(raw[i:j], pipe, 8191-len(raw))
+	body, err := winbatch.Rewrite(raw[i:j], pipe, os.Getenv("CHICKEN_SDK"), 8191-len(raw))
 	if err != nil {
 		return "", streams{}, err
 	}
-	return raw[:i] + body + raw[j:], streams{}, nil
+	return raw[:i] + body + raw[j:], null, nil
 }
 
 func run() error {

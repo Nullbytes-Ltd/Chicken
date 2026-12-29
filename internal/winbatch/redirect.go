@@ -51,15 +51,21 @@ func destination(s string, i int) (int, int) {
 	return i, end
 }
 
+// TYPE and COPY check their source as a disk file. Restrict this case
+// to the first operand of a command, never ordinary arguments or echo text.
+var fileSource = regexp.MustCompile(`(?i)^[ \t(]*@?(?:type|copy)[ \t]+`)
+var driveRoot = regexp.MustCompile(`^[A-Za-z]:\\$`)
+
 // Rewrite accepts an ASCII or UTF-8 batch file or /C command body. Leave
 // substitutions to cmd. Never insert unvalidated environment data into code.
-func Rewrite(s, pipe string, spare int) (string, error) {
-	if !ValidPipe(pipe) {
-		return "", errors.New("invalid private null pipe")
+func Rewrite(s, pipe, sdk string, spare int) (string, error) {
+	if !ValidPipe(pipe) || !driveRoot.MatchString(sdk) {
+		return "", errors.New("invalid private stream paths")
 	}
 	if strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
 		return s, nil
 	}
+	empty := sdk + `shell\empty`
 	var b strings.Builder
 	last := 0
 	for start := 0; start < len(s); {
@@ -69,9 +75,23 @@ func Rewrite(s, pipe string, spare int) (string, error) {
 			end = start + n + 1
 		}
 		line := s[start:end]
-		if !comment(line) {
-			quoted := false
-			for i := 0; i < len(line); i++ {
+		start = end
+		if comment(line) {
+			continue
+		}
+		quoted, command := false, true
+		size := len(strings.TrimRight(line, "\r\n"))
+		for i := 0; i < len(line); i++ {
+			target := pipe
+			var a, z int
+			if command {
+				command = false
+				if prefix := fileSource.FindString(line[i:]); prefix != "" {
+					a, z = destination(line, i+len(prefix))
+					target = empty
+				}
+			}
+			if z == 0 {
 				switch line[i] {
 				case '"':
 					quoted = !quoted
@@ -79,29 +99,32 @@ func Rewrite(s, pipe string, spare int) (string, error) {
 					if !quoted {
 						i++
 					}
+				case '&', '|':
+					command = !quoted
 				case '<', '>':
-					if quoted {
-						continue
-					}
-					a, z := destination(line, i+1)
-					if z == 0 {
-						continue
-					}
-					spare -= len(pipe) - (z - a)
-					if spare < 0 {
-						return "", errors.New("null redirection exceeds size limit")
-					}
-					b.WriteString(s[last : start+a])
-					b.WriteString(pipe)
-					last = start + z
-					i = z - 1
-					if line[a-1] == '"' {
-						i++
+					if !quoted {
+						a, z = destination(line, i+1)
 					}
 				}
 			}
+			if z == 0 {
+				continue
+			}
+			growth := len(target) - (z - a)
+			spare -= growth
+			size += growth
+			if spare < 0 || size > 8191 {
+				return "", errors.New("null redirection exceeds size limit")
+			}
+			offset := end - len(line)
+			b.WriteString(s[last : offset+a])
+			b.WriteString(target)
+			last = offset + z
+			i = z - 1
+			if line[a-1] == '"' {
+				i++
+			}
 		}
-		start = end
 	}
 	if last == 0 {
 		return s, nil

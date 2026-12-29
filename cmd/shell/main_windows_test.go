@@ -8,6 +8,7 @@ import (
 const pipe = `\\.\pipe\LOCAL\ck-0123456789abcdef0123456789abcdef`
 
 func TestCompoundCommand(t *testing.T) {
+	t.Setenv("CHICKEN_SDK", "X:\\")
 	raw := `"X:\shell\cmd.exe" /v:on /s /d /c "(echo ^>NUL & tool >NUL) && echo !v!"`
 	want := `"X:\shell\cmd.exe" /v:on /s /d /c "(echo ^>NUL & tool >` + pipe + `) && echo !v!"`
 	got, null, err := projectCommand(raw, pipe)
