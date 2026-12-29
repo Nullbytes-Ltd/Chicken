@@ -30,3 +30,6 @@ jobs:
         run: |
           make build
           bash test/smoke.sh
+      - name: Check platform SDKs and cross-compiled outputs
+        if: ${{ !cancelled() && hashFiles('bin/chicken') != '' }}
+        run: bash test/platforms.sh

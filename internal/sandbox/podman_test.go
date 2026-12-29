@@ -14,6 +14,19 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 )
 
+func TestPlatformImage(t *testing.T) {
+	for name, want := range map[string]string{"native": "localhost/chicken:1", "linux-arm64": "localhost/chicken-linux-arm64:1", "my-board-9": "localhost/chicken-my-board-9:1"} {
+		if got, err := imageFor(name); err != nil || got != want {
+			t.Error(got, err)
+		}
+	}
+	for _, name := range []string{"", "--privileged", "X", "../../etc", "repo/evil", "platform:2", "x@sha256:abc", strings.Repeat("x", 49)} {
+		if _, err := imageFor(name); err == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}
+
 func TestPodmanRestrictions(t *testing.T) {
 	r := Runtime{Policy: pool.Default, ID: "image"}
 	args := r.args(0, "id")

@@ -1,10 +1,14 @@
 FROM docker.io/library/debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    clang g++ libc6-dev rustc cargo binutils cmake ninja-build make pkg-config \
+    clang lld g++ libc6-dev rustc cargo binutils cmake ninja-build make pkg-config \
     && rm -rf /var/lib/apt/lists/* && mkdir -p /build /run/chicken
 COPY worker /usr/local/bin/worker
 COPY launcher /usr/local/bin/launcher
 COPY provider.cmake /etc/chicken/provider.cmake
+COPY driver /usr/local/bin/clang
+RUN chmod 755 /usr/local/bin/clang && cp /usr/local/bin/clang /usr/local/bin/clang++ \
+    && ln -s clang /usr/local/bin/cc \
+    && clang --version && rustc -vV && ld.lld --version
 USER 65534:65534
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/worker"]

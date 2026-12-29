@@ -140,7 +140,9 @@ func Snapshot(kind, root, out string, options job.Options, exclude ...string) (j
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return j, readErr
 		}
-		if n != 0 && !bytes.HasPrefix(magic[:], []byte("\x7fELF")) && string(magic[:]) != "!<arch>\n" {
+		if n != 0 && !bytes.HasPrefix(magic[:], []byte("\x7fELF")) && string(magic[:]) != "!<arch>\n" &&
+			string(magic[:]) != "\x00asm\x01\x00\x00\x00" && !bytes.HasPrefix(magic[:], []byte("MZ\x90\x00")) &&
+			!bytes.HasPrefix(magic[:], []byte("\xcf\xfa\xed\xfe")) {
 			return j, errors.New("refusing to overwrite a non-binary project output")
 		}
 	}

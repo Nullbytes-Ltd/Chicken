@@ -31,6 +31,7 @@ const usage = `Chicken · distributed compilation for Linux
   chicken agent [-listen 127.0.0.1:7443] [TLS flags]
 
 TLS flags: -ca CA.pem -cert ID.pem -key ID.key
+Build and agent targets: -platform native|NAME (see make platforms)
 Project downloads: -offline (cache only) or -refresh (ignore cached copies)
 Without files, build detects Cargo.toml or CMakeLists.txt in the current
 directory. Pass options before paths. Only the initiator links.
@@ -58,9 +59,10 @@ func run(ctx context.Context, args []string) error {
 	var id remote.Identity
 	var opts job.Options
 	var offline, refresh bool
-	var output, workers, listen string
+	var output, workers, listen, platform string
 	switch sub {
 	case "agent", "build", job.Cargo, job.CMake:
+		flags.StringVar(&platform, "platform", "native", "target platform image name")
 		flags.StringVar(&id.CA, "ca", "", "dedicated team CA certificate")
 		flags.StringVar(&id.Cert, "cert", "", "TLS certificate")
 		flags.StringVar(&id.Key, "key", "", "TLS private key")
@@ -120,13 +122,13 @@ func run(ctx context.Context, args []string) error {
 		fmt.Printf("Policy %s\nSlots %d | CPU %dm | memory %d MiB | timeout %ds | allow busy %t\nCredits %d spent or reserved / %d total (%d available)\n", dir, v.Slots, v.CPU, v.Memory, v.Seconds, v.AllowBusy, spent, v.Credits, max(v.Credits-spent, 0))
 		return nil
 	}
-	r, err := sandbox.Open(ctx, p.Policy)
+	r, err := sandbox.OpenFor(ctx, p.Policy, platform)
 	if err != nil {
 		return err
 	}
 	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result { return p.Run(ctx, j, r.Execute) }}
 	if sub == "agent" {
-		fmt.Fprintf(os.Stderr, "Chicken agent on %s | image %.12s | %d slots\n", listen, r.ID, p.Policy.Slots)
+		fmt.Fprintf(os.Stderr, "Chicken agent on %s | %s | image %.12s | %d slots\n", listen, platform, r.ID, p.Policy.Slots)
 		return remote.Serve(ctx, listen, id, r.ID, p.Policy.Slots, local.Run)
 	}
 	var lanes []build.Worker

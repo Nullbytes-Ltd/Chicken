@@ -1,0 +1,24 @@
+FROM localhost/chicken:1
+USER root
+ARG ARCH
+ARG CLANG_TARGET
+ARG RUST_TARGET
+ARG SYSTEM=Linux
+ARG PROCESSOR
+ARG LINKER=lld
+RUN set -eux; apt-get update; \
+    case "$SYSTEM" in \
+      Linux) dpkg --add-architecture "$ARCH"; apt-get update; \
+        apt-get install -y --no-install-recommends "g++-$CLANG_TARGET"; \
+        apt-get download "libstd-rust-dev:$ARCH=$(dpkg-query -W -f='${Version}' libstd-rust-dev)"; \
+        dpkg-deb -x libstd-rust-dev_*.deb /; rm libstd-rust-dev_*.deb ;; \
+      WASI) apt-get install -y --no-install-recommends wasi-libc libc++-19-dev-wasm32 \
+        libc++abi-19-dev-wasm32 libclang-rt-19-dev-wasm32 libstd-rust-dev-wasm32 ;; \
+      Windows) apt-get install -y --no-install-recommends "g++-mingw-w64-$ARCH-posix" ;; \
+      *) exit 1 ;; \
+    esac; rm -rf /var/lib/apt/lists/*; \
+    printf '%s\n' "$CLANG_TARGET" > /etc/chicken/clang-target; \
+    printf '%s\n' "$LINKER" > /etc/chicken/linker; \
+    if [ "$RUST_TARGET" != disabled ]; then test -d "/usr/lib/rustlib/$RUST_TARGET/lib"; fi
+ENV CHICKEN_RUST_TARGET=$RUST_TARGET CHICKEN_SYSTEM=$SYSTEM CHICKEN_PROCESSOR=$PROCESSOR
+USER 65534:65534

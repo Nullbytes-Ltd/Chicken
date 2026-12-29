@@ -76,10 +76,13 @@ func run() error {
 		}
 	}
 	args := command(j)
+	if args[0] == "/usr/bin/rustc" && os.Getenv("CHICKEN_RUST_TARGET") == "disabled" {
+		return fmt.Errorf("Rust is unavailable for this platform")
+	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stderr
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8"}
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8"}
 	if err = cmd.Run(); err != nil {
 		return err
 	}
@@ -100,7 +103,7 @@ func command(j job.Job) []string {
 	var args []string
 	switch j.Kind {
 	case job.PreC, job.PreCPP:
-		driver := "/usr/bin/clang"
+		driver := "/usr/local/bin/clang"
 		if j.Kind == job.PreCPP {
 			driver += "++"
 		}
@@ -111,13 +114,13 @@ func command(j job.Job) []string {
 		args = append(args, j.Flags...)
 		args = append(args, j.Input.Name)
 	case job.C, job.CPP:
-		args = []string{"/usr/bin/clang", "-std=c17"}
+		args = []string{"/usr/local/bin/clang", "-std=c17"}
 		if j.Kind == job.CPP {
-			args = []string{"/usr/bin/clang++", "-std=c++20"}
+			args = []string{"/usr/local/bin/clang++", "-std=c++20"}
 		}
 		args = append(args, "-c", j.Input.Name)
 	case job.Link:
-		args = []string{"/usr/bin/clang++"}
+		args = []string{"/usr/local/bin/clang++"}
 		for _, f := range j.Files {
 			args = append(args, f.Name)
 		}
@@ -134,5 +137,17 @@ func command(j job.Job) []string {
 			args = append(args, "--extern", name+"="+f.Name)
 		}
 	}
+	if len(args) > 0 && args[0] == "/usr/bin/rustc" {
+		if target := os.Getenv("CHICKEN_RUST_TARGET"); target != "" {
+			args = append(args, "--target", target, "-Clinker="+rustLinker(target))
+		}
+	}
 	return append(args, "-o", "artifact")
+}
+
+func rustLinker(target string) string {
+	if strings.HasPrefix(target, "wasm32-") {
+		return "/usr/bin/wasm-ld"
+	}
+	return "/usr/local/bin/clang"
 }

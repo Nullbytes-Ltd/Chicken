@@ -73,9 +73,14 @@ func runProject(j job.Job) error {
 
 func tool(name string, args ...string) *exec.Cmd {
 	cmd := exec.Command("/usr/bin/"+name, args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8",
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8",
 		"CARGO_HOME=/build/cargo", "CARGO_NET_OFFLINE=true", "CARGO_INCREMENTAL=0",
-		"CC=/usr/bin/clang", "CXX=/usr/bin/clang++"}
+		"CC=/usr/local/bin/clang", "CXX=/usr/local/bin/clang++"}
+	if target := os.Getenv("CHICKEN_RUST_TARGET"); target != "" {
+		key := strings.ToUpper(strings.ReplaceAll(target, "-", "_"))
+		cmd.Env = append(cmd.Env, "CHICKEN_RUST_TARGET="+target, "CARGO_TARGET_"+key+"_LINKER="+rustLinker(target),
+			"HOST_CC=/usr/bin/clang", "HOST_CXX=/usr/bin/clang++")
+	}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	return cmd
@@ -133,12 +138,19 @@ type cargoMessage struct {
 }
 
 func cargo(o job.Options) (string, error) {
+	target := os.Getenv("CHICKEN_RUST_TARGET")
+	if target == "disabled" {
+		return "", errors.New("Rust is unavailable for this platform")
+	}
 	config, err := fetchCargo()
 	if err != nil {
 		return "", err
 	}
 	args := []string{"build", "--offline", "--message-format=json-render-diagnostics", "--target-dir", buildRoot, "--jobs", strconv.Itoa(o.Jobs)}
 	args = append(args, config...)
+	if target != "" {
+		args = append(args, "--target", target)
+	}
 	if o.Release {
 		args = append(args, "--release")
 	}
@@ -184,11 +196,11 @@ func cargo(o job.Options) (string, error) {
 		case "lib", "rlib", "staticlib", "cdylib", "dylib":
 			// Dependency artifacts in deps/ are not package outputs.
 			for _, path := range m.Filenames {
-				if filepath.Dir(filepath.Dir(path)) != buildRoot {
+				if filepath.Dir(filepath.Dir(path)) != filepath.Join(buildRoot, target) {
 					continue
 				}
 				switch filepath.Ext(path) {
-				case ".rlib", ".a", ".so":
+				case ".rlib", ".a", ".so", ".dylib", ".dll", ".lib", ".wasm":
 					a.path = path
 					items = append(items, a)
 				}
@@ -223,6 +235,12 @@ func cmake(o job.Options) (string, error) {
 	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/etc/chicken/provider.cmake"}
 	for _, def := range o.Defines {
 		args = append(args, "-D"+def)
+	}
+	if system := os.Getenv("CHICKEN_SYSTEM"); system != "" {
+		args = append(args, "-DCMAKE_SYSTEM_NAME="+system, "-DCMAKE_SYSTEM_PROCESSOR="+os.Getenv("CHICKEN_PROCESSOR"))
+	}
+	if toolchain := os.Getenv("CHICKEN_TOOLCHAIN"); toolchain != "" {
+		args = append(args, "-DCMAKE_TOOLCHAIN_FILE="+toolchain)
 	}
 	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
 		args = append(args, "-DCMAKE_C_COMPILER_LAUNCHER=/usr/local/bin/launcher", "-DCMAKE_CXX_COMPILER_LAUNCHER=/usr/local/bin/launcher")

@@ -25,16 +25,19 @@ var suffixPattern = regexp.MustCompile(`^-[0-9a-f]{1,32}$`)
 func planRust(args []string) (rustPlan, bool) {
 	p := rustPlan{edition: "2015", metadata: append([]string(nil), args...)}
 	lib, emit := false, false
+	var target string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
-		case "--crate-name", "--crate-type", "--edition", "--out-dir", "--cfg", "--check-cfg", "--cap-lints", "-L", "-C":
+		case "--target", "--crate-name", "--crate-type", "--edition", "--out-dir", "--cfg", "--check-cfg", "--cap-lints", "-L", "-C":
 			if i+1 == len(args) {
 				return p, false
 			}
 			i++
 			v := args[i]
 			switch arg {
+			case "--target":
+				target = v
 			case "--crate-name":
 				p.name = v
 			case "--crate-type":
@@ -54,6 +57,9 @@ func planRust(args []string) (rustPlan, bool) {
 					return p, false
 				}
 			case "-C":
+				if os.Getenv("CHICKEN_RUST_TARGET") != "" && (v == "linker=/usr/local/bin/clang" || v == "linker=/usr/bin/wasm-ld") {
+					continue
+				}
 				if strings.HasPrefix(v, "extra-filename=") {
 					p.suffix = strings.TrimPrefix(v, "extra-filename=")
 				} else {
@@ -74,6 +80,10 @@ func planRust(args []string) (rustPlan, bool) {
 				return p, false
 			}
 		}
+	}
+	// With --target, build scripts and their dependencies still run on the host.
+	if target != os.Getenv("CHICKEN_RUST_TARGET") {
+		return p, false
 	}
 	for _, f := range p.flags {
 		if !job.RustOption(f) {

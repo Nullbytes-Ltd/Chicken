@@ -22,7 +22,17 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
 )
 
-const imageTag = "localhost/chicken:1"
+var platformName = regexp.MustCompile("^[a-z][a-z0-9-]{0,47}$")
+
+func imageFor(platform string) (string, error) {
+	if platform == "native" {
+		return "localhost/chicken:1", nil
+	}
+	if !platformName.MatchString(platform) {
+		return "", errors.New("invalid platform name (use lowercase letters, digits and hyphens)")
+	}
+	return "localhost/chicken-" + platform + ":1", nil
+}
 
 var imageID = regexp.MustCompile("^[0-9a-f]{64}$")
 
@@ -35,6 +45,14 @@ type Runtime struct {
 }
 
 func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
+	return OpenFor(ctx, p, "native")
+}
+
+func OpenFor(ctx context.Context, p pool.Policy, platform string) (*Runtime, error) {
+	imageTag, err := imageFor(platform)
+	if err != nil {
+		return nil, err
+	}
 	if runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getuid() <= 0 {
 		return nil, errors.New("use a non-root account on Linux")
 	}
@@ -62,7 +80,7 @@ func Open(ctx context.Context, p pool.Policy) (*Runtime, error) {
 	}
 	id, err := exec.CommandContext(ctx, path, "--remote=false", "image", "inspect", "--format", "{{.Id}}", imageTag).Output()
 	if err != nil {
-		return nil, fmt.Errorf("build %s with make image first: %w", imageTag, err)
+		return nil, fmt.Errorf("missing platform image %s (see make platforms): %w", imageTag, err)
 	}
 	digest := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
 	if !imageID.MatchString(digest) {
