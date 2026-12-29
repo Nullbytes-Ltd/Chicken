@@ -249,6 +249,86 @@ func TestWindowsCargoCC(t *testing.T) {
 	}
 }
 
+// A dependency's own build script opens the device directly. Check that
+// even hosts which permit native NUL exercise the private stream instead.
+func TestWindowsDependencyNUL(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	j := job.Job{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Name: "Cargo.toml", Data: []byte("[package]\nname=\"app\"\nversion=\"1.0.0\"\nedition=\"2021\"\n[dependencies]\nvendor={path=\"vendor\"}\n")},
+		{Name: "src/main.rs", Data: []byte("fn main(){vendor::check();}")},
+		{Name: "vendor/Cargo.toml", Data: []byte("[package]\nname=\"vendor\"\nversion=\"1.0.0\"\nedition=\"2021\"\n")},
+		{Name: "vendor/src/lib.rs", Data: []byte("pub fn check(){assert_eq!(env!(\"NULL_TEST\"),\"ok\");}")},
+		{Name: "vendor/build.rs", Data: []byte(`
+use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, os::windows::io::{AsRawHandle, FromRawHandle}};
+use std::ffi::c_void;
+extern "system" {
+    fn GetFileType(h: *mut c_void) -> u32;
+    fn GetHandleInformation(h: *mut c_void, flags: *mut u32) -> i32;
+    fn CreateFileA(path: *const u8, access:u32, share:u32, sa:*mut c_void,
+                   mode:u32, flags:u32, template:*mut c_void) -> *mut c_void;
+}
+fn private(f:&File) {
+    let mut flags=0;
+    unsafe {
+        assert_eq!(GetFileType(f.as_raw_handle()),3,"expected private pipe");
+        assert_ne!(GetHandleInformation(f.as_raw_handle(),&mut flags),0);
+    }
+    assert_eq!(flags & 1,0,"direct open must not be inheritable");
+}
+fn main() {
+    let mut input=File::open("NUL").unwrap();
+    private(&input);
+    assert_eq!(input.read(&mut [0;16]).unwrap(),0);
+    let mut out=File::create("nul").unwrap();
+    private(&out);
+    out.write_all(&[7; 128*1024]).unwrap();
+    let mut append=OpenOptions::new().append(true).create(true).open("NuL").unwrap();
+    private(&append);
+    append.write_all(b"ignored").unwrap();
+    for path in [r"\\.\NUL",r"\\?\NUL","NuL"] {
+        let mut f=OpenOptions::new().read(true).write(true).open(path).unwrap();
+        private(&f);
+        for _ in 0..4 {
+            f.write_all(b"discard").unwrap();
+            assert_eq!(f.read(&mut [0;1]).unwrap(),0);
+        }
+    }
+    let null=std::ptr::null_mut();
+    let handle=unsafe {CreateFileA(b"nUl\0".as_ptr(),0xc0000000,3,null,3,0,null)};
+    assert_ne!(handle as isize,-1);
+    let mut f=unsafe {File::from_raw_handle(handle)};
+    private(&f);
+    f.write_all(b"also ignored").unwrap();
+    assert_eq!(f.read(&mut [0;8]).unwrap(),0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {s.spawn(|| {
+            for _ in 0..128 {
+                let mut sink=File::create("NUL").unwrap();
+                sink.write_all(&[9;4096]).unwrap();
+                assert_eq!(File::open("NUL").unwrap().read(&mut [0;32]).unwrap(),0);
+            }
+        });}
+    });
+    for name in ["NULL", "NUL-file", "notNUL"] {
+        fs::write(name,b"keep").unwrap();
+        assert_eq!(fs::read(name).unwrap(),b"keep");
+    }
+    assert!(File::open(r"\\.\pipe\LOCAL\missing-NUL").is_err());
+    assert!(File::create_new("NUL").is_err());
+    println!("cargo:rustc-env=NULL_TEST=ok");
+}`)},
+	}}
+	data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: http.NotFoundHandler()})
+	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+		t.Fatalf("dependency NUL: %d bytes, %v", len(data), err)
+	}
+}
+
 // Exercise the real child handles even on Windows versions where LPAC
 // already has native NUL access. The child writes much more than the pipe
 // buffer. Its output must be discarded without buffering it in the broker.
