@@ -26,16 +26,16 @@ func TestRustPlan(t *testing.T) {
 	if !ok || p.suffix != "-abcd" || !slices.Contains(p.metadata, "--emit=dep-info,metadata") || !slices.Contains(p.flags, "-Cmetadata=0123") {
 		t.Fatal(p)
 	}
-	apple := slices.Clone(args)
-	apple[slices.Index(apple, "--emit=dep-info,metadata,link")] = "--emit=dep-info,link"
+	const lint = "--force-warn=unused_crate_dependencies"
+	apple := append(slices.Clone(args), lint)
 	p, ok = planRust(append(apple, "-C", "split-debuginfo=unpacked"))
-	if !ok || !slices.Contains(p.metadata, "--emit=dep-info") || !slices.Contains(p.flags, "-Csplit-debuginfo=unpacked") {
+	if !ok || !slices.Contains(p.metadata, lint) || slices.Contains(p.flags, lint) || !slices.Contains(p.flags, "-Csplit-debuginfo=unpacked") {
 		t.Fatal(p)
 	}
 	if _, ok := planRust(append(apple, "-C", "split-debuginfo=unknown")); ok {
 		t.Fatal("unrecognized split debug format accepted")
 	}
-	for _, extra := range []string{"--extern foo=/tmp/foo.rlib", "-C linker=example", "--crate-type proc-macro", "--test", "--print sysroot"} {
+	for _, extra := range []string{"--extern foo=/tmp/foo.rlib", "-C linker=example", "--crate-type proc-macro", "--test", "--print sysroot", "--force-warn=unexpected_cfgs"} {
 		if _, ok = planRust(append(args, strings.Fields(extra)...)); ok {
 			t.Errorf("did not keep %s local", extra)
 		}
