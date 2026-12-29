@@ -31,10 +31,15 @@ Run PowerShell as a standard user from the checkout with Go, Git and Windows tar
 ```powershell
 ./scripts/windows.ps1
 ./bin/chicken.exe init
-./bin/chicken.exe build -o answer.exe examples/cmake
+./bin/chicken.exe capabilities
+./bin/chicken.exe cargo -features double -o rust-demo.exe examples/cargo
+./bin/chicken.exe cmake -target demo -o answer.exe examples/cmake
+./rust-demo.exe
 ./answer.exe
 ./bin/chicken.exe status
 ```
+
+Existing installations need the [updated Windows SDK](docs/windows.md#install) on the initiator and its workers. Strict mode supports Cargo and CMake even when the sandbox cannot open `NUL`.
 
 ### Linux
 

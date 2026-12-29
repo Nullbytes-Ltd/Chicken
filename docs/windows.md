@@ -14,7 +14,7 @@ Use a current Go release, Windows PowerShell or PowerShell 7, Git and Windows ta
 ./bin/chicken.exe status
 ```
 
-The installer downloads SHA-256-pinned LLVM-MinGW, Rust GNU, Cargo and CMake archives, builds the Go helpers and stages a new SDK under `%APPDATA%\chicken\toolchains\native`. Downloads are cached separately under `%LOCALAPPDATA%\Chicken\archives`. It grants the Windows **All Restricted Application Packages** group read/execute access to the staged SDK. Keep that directory dedicated to the toolchain and free of private material. It never grants access to the checkout or profile as a whole.
+The installer checks SHA-256 pins for LLVM-MinGW, Rust GNU, Cargo, CMake and Ninja source. It builds Ninja and the Chicken helpers and stages a new SDK under `%APPDATA%\chicken\toolchains\native`. Downloads and build intermediates stay under `%LOCALAPPDATA%\Chicken\archives`. It grants the Windows **All Restricted Application Packages** group read/execute access to the staged SDK. Keep that directory dedicated to the toolchain and free of private material. It never grants access to the checkout or profile as a whole.
 
 Run `init` only once. To upgrade, stop builds and agents, move the previous SDK aside, and reinstall from the same revision with the same Go version on all participating hosts. Preserve the host policy and ledger. Compare the `image` field of `capabilities` across hosts. The first run reads the entire SDK and can take several minutes. Later checks reuse file hashes keyed by relative name, size and modification time. Reinstall after an untrusted change. To force a full recheck, remove only the owner-side `.native-hashes.json` cache beside the SDK while Chicken is stopped. This ID checks compatibility, not authenticity.
 
@@ -26,7 +26,7 @@ Run `init` only once. To upgrade, stop builds and agents, move the previous SDK 
 ./bin/chicken.exe cmake -target demo -o demo-cpp.exe examples/cmake
 ```
 
-Only use project commands listed by `capabilities`. The LPAC probe checks the Windows `NUL` device required by the build systems. On systems denying access, including the hosted Windows Server 2025 runner tested here, project operations are unavailable. Direct C, C++ and Rust builds and remote compiler jobs remain available. Chicken leaves system device permissions unchanged.
+Check for `cargo` and `cmake` in `capabilities`. Chicken probes each separately in a fresh Strict sandbox, using an offline Cargo project and a Ninja rule that launches CMake. A failed probe withholds that operation. If you have an older SDK, upgrade it on every participating machine. No administrator prompt or change to the Windows `NUL` device is required.
 
 Prepare [mutual TLS identities](hosts.md#connect-a-worker) outside the source tree. Run the first command on the contributing machine and the second on the initiating machine, substituting your private address and certificates.
 
@@ -37,9 +37,21 @@ Prepare [mutual TLS identities](hosts.md#connect-a-worker) outside the source tr
 
 The initiator negotiates the toolchain and isolation requirements over mutual TLS before sending each unit. Only the initiator links. A mismatch fails the build. No credentials enter the compiler process. A loopback project with remote lanes needs another free local slot.
 
-CMake uses MinGW Makefiles, Clang and LLD. Cargo uses rustc and a Clang/LLD linker helper with Rust's self-contained startup files. LPAC also blocks loopback TCP, so the Windows worker uses an offline Cargo local registry. It requests missing index entries and crate archives through the project pipe. This adapter relies on Cargo's missing-package diagnostics and may reject projects that need other registries or different diagnostics. Keep the pinned tool versions. See the [cache guide](projects.md#dependency-cache) for `-offline` and `-refresh`.
+CMake uses Ninja, Clang and LLD. Cargo uses rustc and a Clang/LLD linker helper with Rust's self-contained startup files. LPAC also blocks loopback TCP, so the Windows worker uses an offline Cargo local registry. It requests missing index entries and crate archives through the project pipe. This adapter relies on Cargo's missing-package diagnostics and may reject projects that need other registries or different diagnostics. Keep the pinned tool versions. See the [cache guide](projects.md#dependency-cache) for `-offline` and `-refresh`.
 
 When the host offers Cargo, [distributed `cc` builds](projects.md#native-code-in-cargo-build-scripts) use the SDK's `chicken-clang.exe` and `chicken-clang++.exe` launchers. Install the updated SDK on participating PCs. Workers need the matching compiler operations and can contribute even when their own LPAC probe disables local projects.
+
+## Child streams when Windows denies NUL
+
+The worker and launchers pass explicit standard handles. Some tools also open `NUL` themselves when they start a child. Chicken handles those requests inside the job.
+
+- Ninja is built from pinned source with a private EOF pipe for child input and an [AppContainer-local output pipe](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea). The stock CMake executable stays intact.
+- The installer keeps the original Cargo executable and builds a separate `chicken-cargo.exe`. The [packager](../windows/cargo/main.go) requires an exact SHA-256 match for the unsigned Windows GNU Cargo binary. It binds one import descriptor in the copy to the SDK's `chick-io.dll`. The [adapter](../windows/stdio.c) recognizes Rust's inheritable `Stdio::null()` opens. Other file opens go to Windows. Cargo upgrades require reviewing this binding and rerunning the native tests.
+- The linker also supplies the adapter to Cargo build scripts, including those using `cc`. Child input sees EOF. Discarded output drains through a bounded pipe with one reader thread per parent that needs it. The OS charges these resources to the same Job Object. Finished applications do not need the adapter.
+
+Cargo checks canonical paths when unpacking crates. If Windows denies a DOS path query on an open handle, the adapter asks the kernel for its normalized name, requires it to be inside the job directory and checks the volume and file ID against a second handle. A failed check stops extraction. Build scripts receive only the stream adapter.
+
+Tools and scripts that open the device directly, including shell commands such as `>NUL`, can still fail on restrictive hosts. The adapter grants no device access. Chicken never retries a failed build outside LPAC.
 
 ## Isolation and limits
 
@@ -60,4 +72,4 @@ $env:CHICKEN_TEST_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 
-The first command exercises real sandboxed tools. It checks project rejection if `NUL` is inaccessible. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
+The SDK tests require working Cargo and CMake builds. They check child pipes, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
