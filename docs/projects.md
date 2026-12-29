@@ -113,11 +113,19 @@ The [example](../examples/cargo-cc/build.rs) generates a header and links C and 
 2. The initiator expands macros, generated files and headers with its own toolchain. Each eligible file becomes a `clang-i` or `clang-ii` operation. The worker receives a single `unit.i` or `unit.ii` and validated compiler options. Expanded source can contain header text, macro values and path information. Only select workers trusted with this data.
 3. The initiator collects the object files, produces each static archive in the project sandbox and performs the final link. The log shows each remote operation and its credits. Add `local,` before the worker list to share work with the initiator. Omit `-workers` to keep everything local.
 
-An expanded file over 2 MiB stays local. This can happen with large C++ standard library headers. Chicken reports oversized units separately. The 8 MiB result limit still applies to every remote object. A refused, failed or malformed worker response stops the build. Chicken leaves the previous exported artifact untouched.
+### Large preprocessed C and C++ files
+
+CMake and Cargo `cc` builds automatically stream eligible preprocessed files larger than 2 MiB. Rebuild the Linux image, macOS bundle or Windows SDK on the initiator and the agents, then restart agents. No policy changes are needed. Check `chicken capabilities` on a worker for `max_preprocessed_bytes` and look for `streamed … bytes` on each remote compile line.
+
+The worker accepts up to **32 MiB per file**, capped at one-sixteenth of its configured memory per slot. For example, 256 MiB per slot allows 16 MiB per file and 512 MiB or more allows 32 MiB. The limit applies to the expanded source including headers. Each object still has an 8 MiB limit.
+
+The initiator finishes preprocessing inside the project sandbox and measures each large file before dispatch. Two temporary files of up to 32 MiB each can be staged at once. If both are occupied, the file is over 32 MiB, or the selected worker does not advertise enough capacity, that unit compiles locally under the original project limits. A toolchain mismatch, rejected request, interrupted upload or compiler failure stops the build. Chicken leaves the previous exported artifact untouched.
+
+The relay and agent forward fixed-length source bytes through the existing authenticated connection and sandbox input pipe. The agent reserves a slot and credits for the full input before passing the source to the sandbox. The worker checks the exact byte count before invoking Clang. A large file is still one translation unit, one compile and one charge. The existing transport and build deadlines apply.
 
 ## Snapshot and trust boundaries
 
 - Build only trusted projects. A build script or custom command can read the entire snapshot and, with remote dispatch enabled, submit compiler requests to the selected workers. Review the [security model](../SECURITY.md).
 - The snapshot is limited to 24 MiB across 8,192 regular files. Paths are relative to the project root. Included symlinks and special files are rejected. Preserve executable permissions on any scripts needed during configuration.
 - Top-level `target` and `build` directories, common build products, CMake scratch directories, hidden files and directories, common certificate and key extensions, and the specified TLS files are excluded. The Cargo configuration and vendor checksum files are exceptions to the hidden-file filter. Chicken does not interpret `.gitignore`. Use a clean checkout without credentials or unrelated private data.
-- The project has a 384 MiB executable scratch filesystem inside the worker RAM limit. Each distributed unit is limited to 2 MiB of input and an 8 MiB result. The selected output must fit in 32 MiB. Clean builds use a fresh sandbox every time.
+- The project has a 384 MiB executable scratch filesystem inside the worker RAM limit. Rust units and direct-source jobs keep the 2 MiB input limit. [Preprocessed C and C++](#large-preprocessed-c-and-c-files) have a separate input budget. Distributed results remain limited to 8 MiB. The selected output must fit in 32 MiB. Clean builds use a fresh sandbox every time.

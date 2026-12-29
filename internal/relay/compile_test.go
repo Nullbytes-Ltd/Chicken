@@ -27,8 +27,11 @@ func TestPreprocess(t *testing.T) {
 	case "valid":
 		os.Stdout.WriteString("int value = 42;")
 		os.Exit(0)
-	case "large":
+	case "large", "late-failure":
 		os.Stdout.Write(bytes.Repeat([]byte("X"), job.MaxInput+100))
+		if os.Getenv("CHICKEN_TEST_PREPROCESS") == "late-failure" {
+			os.Exit(1)
+		}
 		os.Exit(0)
 	case "oversized":
 		block := make([]byte, 64<<10)
@@ -50,13 +53,13 @@ func TestPreprocess(t *testing.T) {
 	}{
 		{"valid", false, job.PreC, "unit.i"}, {"valid", true, job.PreCPP, "unit.ii"},
 		{"large", false, job.PreC, "unit.i"}, {"large", true, job.PreCPP, "unit.ii"},
-		{"oversized", true, "", ""}, {"failed", false, "", ""},
+		{"oversized", true, "", ""}, {"failed", false, "", ""}, {"late-failure", true, "", ""},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestPreprocess$")
 		cmd.Env = append(os.Environ(), "CHICKEN_TEST_PREPROCESS="+tc.mode)
 		flags := []string{"-O2", "-ffunction-sections"}
 		j, ok, err := Preprocess(context.Background(), cmd, tc.cpp, flags)
-		if (err != nil) != (tc.mode == "failed") || ok != (tc.mode == "valid" || tc.mode == "large") {
+		if (err != nil) != (tc.mode == "failed" || tc.mode == "late-failure") || ok != (tc.mode == "valid" || tc.mode == "large") {
 			t.Fatal(tc.mode, err, ok)
 		}
 		if ok && (j.Kind != tc.kind || j.Input.Name != tc.name || !slices.Equal(j.Flags, flags) || j.Validate(false) != nil) {
@@ -78,6 +81,44 @@ func TestPreprocess(t *testing.T) {
 		if _, ok, err := Preprocess(context.Background(), exec.Command("must-not-run"), false, []string{arg}); ok || err != nil {
 			t.Fatalf("unapproved argument %s reached preprocessing", arg)
 		}
+	}
+}
+
+func TestStagingSlots(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(key, dir)
+	}
+	prepare := func() (Prepared, bool) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPreprocess$")
+		cmd.Env = append(os.Environ(), "CHICKEN_TEST_PREPROCESS=large")
+		p, ok, err := Preprocess(context.Background(), cmd, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, ok
+	}
+	a, ok := prepare()
+	defer a.Close()
+	if !ok || !a.Streamed() {
+		t.Fatal("missing first staging slot")
+	}
+	b, ok := prepare()
+	defer b.Close()
+	if !ok || !b.Streamed() {
+		t.Fatal("missing second staging slot")
+	}
+	if _, ok := prepare(); ok {
+		t.Fatal("exceeded staging slots")
+	}
+	a.Close()
+	c, ok := prepare()
+	defer c.Close()
+	if !ok || !c.Streamed() || c.CopySource(io.Discard) != nil {
+		t.Fatal("failed to reuse released slot")
+	}
+	if b.CopySource(io.Discard) != nil {
+		t.Fatal("changed another staging slot")
 	}
 }
 

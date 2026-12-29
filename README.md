@@ -67,6 +67,8 @@ The initiator automatically downloads and caches crates.io dependencies and supp
 
 Use `-workers` with the [Cargo `cc` example](examples/cargo-cc) to distribute eligible native C and C++ source files. Chicken runs `build.rs`, expands headers, assembles static libraries and links on the initiating machine. See [distributed Cargo builds](docs/projects.md#native-code-in-cargo-build-scripts) for the command and limits.
 
+CMake and Cargo `cc` can [stream large C and C++ units](docs/projects.md#large-preprocessed-c-and-c-files) up to 32 MiB, subject to the selected worker’s memory budget.
+
 ## Compilers and target platforms
 
 | Input | Compiler | Build tools |

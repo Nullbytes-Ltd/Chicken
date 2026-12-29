@@ -104,7 +104,7 @@ The ledger serializes reservations and writes the new cumulative amount to `spen
 
 ## Sizing and diagnostics
 
-- An explicit file build accepts up to 64 input files and 8 MiB of total source. Each remote compile request carries at most 2 MiB of combined source. [Project builds](projects.md) accept a local snapshot of up to 8,192 files and 24 MiB. They also receive a 384 MiB executable scratch filesystem charged to the same worker RAM budget.
+- An explicit file build accepts up to 64 input files and 8 MiB of total source. Direct compilation and Rust units accept at most 2 MiB of combined source per request. For [preprocessed C and C++](projects.md#large-preprocessed-c-and-c-files), `max_preprocessed_bytes` is the smaller of 32 MiB and one-sixteenth of a slot’s memory. The pool charges the complete preprocessed byte count, including expanded headers. The worker stages the file inside its existing scratch space. [Project builds](projects.md) accept a local snapshot of up to 8,192 files and 24 MiB. They also receive a 384 MiB executable scratch filesystem charged to the same worker RAM budget.
 - Objects and Rust libraries are limited to 8 MiB each. Linker input and the final executable have separate 32 MiB caps. Compiler diagnostics are capped at 16 KiB.
 - A toolchain mismatch means the two image IDs differ. Load the same trusted archive and restart the agent.
 - A busy pool can indicate an occupied slot, CPU pressure or low memory. Wait for capacity or lower the configured pool allocation.

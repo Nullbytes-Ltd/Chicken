@@ -131,7 +131,7 @@ bin/chicken cargo -offline -workers https://10.0.0.8:7443 \
   -o answer-remote examples/cargo-cc
 ```
 
-Only the signed helper submits eligible preprocessed `cc` units through the project relay. It runs one local Clang process at a time per script and overlaps up to four units per archive, bounded by the Cargo job count. The scheduler shares the configured lanes with Rust compilation. Files above the 2 MiB input limit stay local. The helper checks returned Mach-O object headers against the native architecture, preserves the source order and runs Apple `libtool -static` locally. Cargo and rustc link on the initiator.
+Only the signed helper submits eligible preprocessed `cc` units through the project relay. It runs one local Clang process at a time per script and overlaps up to four units per archive, bounded by the Cargo job count. The scheduler shares the configured lanes with Rust compilation. The helper [streams larger files](projects.md#large-preprocessed-c-and-c-files) up to the selected worker’s limit. It shares two temporary staging files across the project. These files stay outside the package and `OUT_DIR`. The interpreter receives no file handle or network permission. The helper checks returned Mach-O object headers against the native architecture, preserves the source order and runs Apple `libtool -static` locally. Cargo and rustc link on the initiator.
 
 Each script has a budget of 16 archive requests and 64 source compilations in total. Each request accepts at most 32 KiB and 128 fields. Its package and generated files together must fit within 8,192 entries and 48 MiB, including earlier archives. Each resulting archive must fit within 32 MiB. An existing output is never overwritten.
 

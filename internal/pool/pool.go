@@ -59,7 +59,7 @@ func (p Policy) PreprocessedLimit() int {
 		return job.MaxInput
 	}
 	_, mib := p.PerSlot()
-	return min(job.MaxPreprocessed, mib*(1<<16))
+	return min(job.MaxPreprocessed, mib*((1<<20)/16))
 }
 
 func (p Policy) Cost(size int, elapsed time.Duration) int64 {
