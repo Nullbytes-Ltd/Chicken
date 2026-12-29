@@ -18,7 +18,6 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 CGO_ENABLED=1 go build -trimpath -o "$tmp/chicken" ./cmd/chicken
 CGO_ENABLED=0 go build -trimpath -o "$bin/worker" ./cmd/worker
 CGO_ENABLED=0 go build -trimpath -o "$project/Contents/MacOS/launcher" ./cmd/launcher
-CGO_ENABLED=0 go -C macos/buildscript build -mod=readonly -trimpath -o "$project/Contents/MacOS/cargo-runner" .
 cp sandbox/provider.cmake "$project/Contents/Resources/"
 cp macos/cc.rs "$project/Contents/Resources/"
 xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Broker.m -o "$app/Contents/MacOS/Broker"

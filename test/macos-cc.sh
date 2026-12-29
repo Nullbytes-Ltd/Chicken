@@ -14,7 +14,25 @@ cat >> "$native/native/base.c" <<'EOF'
 #endif
 EOF
 cat >> "$native/build.rs" <<'EOF'
+#[link(wasm_import_module = "chicken_cc_v1")]
+unsafe extern "C" {
+    fn archive(data: *const u8, len: u32, message: *mut u8, capacity: u32) -> u32;
+}
+
 fn check_isolation() {
+    // Bypass the adapter and ensure the signed helper itself rejects
+    // program selection, out-of-package inputs and unapproved options.
+    for request in [
+        "alt\0c\0file\0native/base.c\0compiler\0/usr/bin/true",
+        "alt\0c\0file\0../other.c",
+        "alt\0c\0file\0native/base.c\0flag\0-Xclang",
+    ] {
+        let mut message = [0u8; 4096];
+        let n = unsafe {
+            archive(request.as_ptr(), request.len() as u32, message.as_mut_ptr(), 4096)
+        };
+        assert!(n > 0 && n <= 4096);
+    }
     assert!(std::process::Command::new("/usr/bin/true").status().is_err());
     assert!(std::net::TcpStream::connect("127.0.0.1:7443").is_err());
     assert!(cc::Build::new().file("native/base.c").compiler("/usr/bin/true").try_compile("alt").is_err());

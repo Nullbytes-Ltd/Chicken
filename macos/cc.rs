@@ -99,6 +99,12 @@ impl Build {
         self.field("flag", flag.as_ref())
     }
 
+    pub fn flag_if_supported(&mut self, flag: impl AsRef<OsStr>) -> &mut Self {
+        // The helper uses its fixed Apple option list and never probes
+        // an arbitrary option by running the compiler with it.
+        self.field("optional", flag.as_ref())
+    }
+
     pub fn flags<I, F>(&mut self, flags: I) -> &mut Self
     where
         I: IntoIterator<Item = F>,

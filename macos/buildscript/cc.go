@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,13 +72,12 @@ func compileCCAdapter(compiler string, args []string) error {
 
 type nativeTools struct{ Clang, ClangXX, Libtool, SDK string }
 
+// Set at link time by package.py. An unpackaged helper cannot run tools.
+var sealedTools string
+
 func installedTools() (nativeTools, error) {
 	var tools nativeTools
-	path, err := resource("Native.json")
-	if err != nil {
-		return tools, err
-	}
-	data, err := os.ReadFile(path)
+	data, err := base64.StdEncoding.DecodeString(sealedTools)
 	if err != nil {
 		return tools, err
 	}
@@ -88,6 +88,9 @@ func installedTools() (nativeTools, error) {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return tools, errors.New("invalid signed native tool configuration")
 		}
+	}
+	if filepath.Base(tools.Clang) != "clang" || tools.ClangXX != tools.Clang+"++" || filepath.Base(tools.Libtool) != "libtool" {
+		return tools, errors.New("invalid signed Apple tools")
 	}
 	return tools, nil
 }
@@ -180,8 +183,11 @@ func (b *nativeBridge) decode(data string) (r nativeRequest, err error) {
 				return r, errors.New("unsupported C macro")
 			}
 			r.flags = append(r.flags, "-D"+v)
-		case "flag":
+		case "flag", "optional":
 			if !safeFlag.MatchString(v) && !std.MatchString(v) {
+				if key == "optional" {
+					continue
+				}
 				return r, fmt.Errorf("unsupported native compiler option %q", v)
 			}
 			r.flags = append(r.flags, v)

@@ -8,6 +8,7 @@ fn main() {
         .include("include")
         .include(&dir)
         .define("BASE", "20")
+        .flag_if_supported("-Wall")
         .file("native/base.c")
         .std("c11")
         .compile("base");

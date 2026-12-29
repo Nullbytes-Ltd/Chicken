@@ -1,6 +1,8 @@
 """Generate the private bundle metadata and a pinned local SDK configuration."""
+import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -56,9 +58,14 @@ tools = dict(CC=cc, CXX=cc.with_name("clang++"), CMAKE=cmake, NINJA=ninja,
 archiver = Path(run("xcrun", "--find", "libtool")).resolve()
 if not archiver.is_file() or not archiver.is_relative_to(cc.resolve().parent.parent):
     raise SystemExit("use Apple libtool from the selected Clang toolchain")
-native = project / "Resources/Native.json"
-native.write_text(json.dumps(dict(clang=str(cc), clangxx=str(tools["CXX"]),
-                                  libtool=str(archiver), sdk=str(sdk))))
+native = dict(clang=str(cc), clangxx=str(tools["CXX"]), libtool=str(archiver), sdk=str(sdk))
+# Pin these paths inside the helper itself. In particular, do not read a
+# configuration file relative to Cargo's guest-visible executable aliases.
+encoded = base64.b64encode(json.dumps(native).encode()).decode("ascii")
+subprocess.run(["go", "-C", "macos/buildscript", "build", "-mod=readonly", "-trimpath",
+                "-ldflags", "-X main.sealedTools=" + encoded,
+                "-o", project / "MacOS/cargo-runner", "."],
+               env={**os.environ, "CGO_ENABLED": "0"}, check=True)
 digest = hashlib.sha256()
 for key, path in tools.items():
     if not path.is_file():
