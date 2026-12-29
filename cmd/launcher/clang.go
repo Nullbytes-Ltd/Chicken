@@ -69,6 +69,7 @@ func clang(compiler string, args []string, cpp bool) (bool, error) {
 		return false, nil
 	}
 	cmd := exec.Command(compiler, plan.preprocess...)
+	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

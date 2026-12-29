@@ -102,6 +102,9 @@ func run() error {
 		}
 	}
 	cmd := exec.Command(args[0], args[1:]...)
+	// stdin already reached EOF while reading the job. Do not ask the Go
+	// runtime to open the system NUL device inside an LPAC.
+	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stderr
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8"}

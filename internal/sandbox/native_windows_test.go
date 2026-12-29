@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"github.com/Nullbytes-Ltd/Chicken/internal/deps"
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 	"net/http"
@@ -53,6 +54,30 @@ func TestWindowsRust(t *testing.T) {
 	data, err = b.Execute(context.Background(), 0, job.Job{Kind: job.RustStart, Files: []job.File{{Name: "libchicken_entry.rlib", Data: data}}}, Services{})
 	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
 		t.Fatalf("link: %d bytes, %v", len(data), err)
+	}
+}
+
+func TestWindowsRegistry(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	j := job.Job{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Name: "Cargo.toml", Data: []byte("[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[dependencies]\nitoa=\"=1.0.15\"\n")},
+		{Name: "src/main.rs", Data: []byte("fn main(){println!(\"{}\",itoa::Buffer::new().format(42));}")},
+	}}
+	cacheDir := t.TempDir()
+	for _, offline := range []bool{false, true} {
+		cache, err := deps.Open(cacheDir, offline, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: cache})
+		cache.Close()
+		if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
+			t.Fatalf("registry build: %d bytes, %v", len(data), err)
+		}
 	}
 }
 

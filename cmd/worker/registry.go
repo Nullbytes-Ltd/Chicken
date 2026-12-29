@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -5,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -14,20 +15,7 @@ import (
 
 // Cargo understands sparse HTTP registries. Bind only inside this container's
 // private network namespace, and stop serving before running any build scripts.
-func fetchCargo() ([]string, error) {
-	var flags []string
-	if _, err := os.Stat("Cargo.lock"); err == nil {
-		flags = append(flags, "--locked")
-	}
-	probe := tool("cargo", append([]string{"fetch", "--offline"}, flags...)...)
-	probe.Stderr = io.Discard
-	if os.Getenv("CHICKEN_PIPE") != "" {
-		probe.Stderr = os.Stderr
-	}
-	if probe.Run() == nil {
-		return flags, nil
-	} // Path dependencies or vendored sources.
-
+func localRegistry(flags []string) ([]string, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err

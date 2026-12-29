@@ -59,9 +59,23 @@ func Installed(ctx context.Context) ([]string, error) {
 	return names, ctx.Err()
 }
 
-// Match the contents of the entire owner-installed SDK, including headers,
-// runtimes and helpers. An executable version string alone is not sufficient.
+type cachedFile struct {
+	Size, Modified int64
+	Digest         string
+}
+
+// Each SDK belongs to the host owner. Reuse hashes for unchanged files in
+// the same installation. Times and paths never enter the cross-host ID.
 func fingerprint(ctx context.Context, root string) (string, error) {
+	path := filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+"-hashes.json")
+	var prior map[string]cachedFile
+	if f, err := os.Open(path); err == nil {
+		if json.NewDecoder(io.LimitReader(f, 16<<20)).Decode(&prior) != nil {
+			prior = nil
+		}
+		f.Close()
+	}
+	next := make(map[string]cachedFile)
 	h := sha256.New()
 	fmt.Fprintln(h, "windows", runtime.GOARCH)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -80,19 +94,39 @@ func fingerprint(ctx context.Context, root string) (string, error) {
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("non-file toolchain entry: %s", path)
 		}
-		f, err := os.Open(path)
+		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		content := sha256.New()
-		if _, err = io.Copy(content, f); err != nil {
-			return err
+		name := strings.TrimPrefix(path, root)
+		rec := prior[name]
+		if rec.Size != info.Size() || rec.Modified != info.ModTime().UnixNano() || !imageID.MatchString(rec.Digest) {
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			content := sha256.New()
+			if _, err = io.Copy(content, f); err != nil {
+				return err
+			}
+			rec = cachedFile{info.Size(), info.ModTime().UnixNano(), fmt.Sprintf("%x", content.Sum(nil))}
 		}
-		fmt.Fprintf(h, "%q %x\n", strings.TrimPrefix(path, root), content.Sum(nil))
+		next[name] = rec
+		fmt.Fprintf(h, "%q %s\n", name, rec.Digest)
 		return nil
 	})
-	return fmt.Sprintf("%x", h.Sum(nil)), err
+	if err != nil {
+		return "", err
+	}
+	if f, e := os.CreateTemp(filepath.Dir(root), ".catalog-"); e == nil {
+		defer os.Remove(f.Name())
+		e = json.NewEncoder(f).Encode(next)
+		if f.Close() == nil && e == nil {
+			_ = os.Rename(f.Name(), path)
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 type windowsBackend struct {
@@ -122,7 +156,7 @@ func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, e
 		f, e := os.Stat(filepath.Join(root, "bin", exe+".exe"))
 		return e == nil && f.Mode().IsRegular()
 	}
-	if !has("worker") || !has("launcher") || !has("clang") || !has("clang++") {
+	if !has("worker") || !has("launcher") || !has("clang") || !has("clang++") || !has("ld.lld") {
 		return nil, fmt.Errorf("install the Windows toolchain in %s (see docs/windows.md)", root)
 	}
 	id, err := fingerprint(ctx, root)
@@ -134,7 +168,7 @@ func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, e
 	if has("cmake") && has("mingw32-make") {
 		b.offer.Operations = append(b.offer.Operations, job.CMake)
 	}
-	if has("rustc") {
+	if has("rustc") && has("chicken-rust-link") {
 		b.offer.Operations = append(b.offer.Operations, job.Lib, job.Entry, job.RustStart, job.RustLink, job.CargoLib)
 		if has("cargo") {
 			b.offer.Operations = append(b.offer.Operations, job.Cargo)

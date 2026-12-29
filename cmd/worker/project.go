@@ -116,6 +116,7 @@ func runProject(j job.Job) error {
 func tool(name string, args ...string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		cmd := exec.Command(windowsTool(name), args...)
+		cmd.Stdin = os.Stdin
 		cmd.Env = windowsEnv()
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		return cmd
