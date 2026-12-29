@@ -1,7 +1,7 @@
 #include <iostream>
-#include "config.h"
-#include "double.h"
+
+int answer();
 
 int main() {
-    std::cout << twice(DEMO_VALUE) << '\n';
+    std::cout << answer() << '\n';
 }

@@ -115,7 +115,7 @@ grep -F "$url  clang-ii  " "$tmp/cmake.log"
 cargo_args=(-features double -target chicken-demo)
 cargo_manifest=examples/cargo/Cargo.toml
 if [[ $(uname -s) == Darwin ]]; then
-  cargo_args=(-target answer)
+  cargo_args=(-release -target answer)
   cargo_manifest=examples/rust/Cargo.toml
 fi
 "$chicken" cargo "${tls[@]}" -workers "$url" "${cargo_args[@]}" \

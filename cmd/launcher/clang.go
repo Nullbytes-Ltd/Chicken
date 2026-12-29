@@ -26,6 +26,9 @@ func planClang(args []string) (clangPlan, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case runtime.GOOS == "darwin" && arg == "-stdlib=libc++":
+			// Preprocess against the native Apple SDK. The compiler on the
+			// other Mac uses the same standard library by default.
 		case runtime.GOOS == "darwin" && arg == "-isysroot":
 			// Use the initiating SDK only for preprocessing. The matching
 			// worker gets its own absolute SDK path from the signed bundle.
