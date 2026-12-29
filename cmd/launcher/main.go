@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
@@ -23,7 +24,8 @@ func main() {
 		// Rust std in build.rs (including cc-rs) creates child streams too.
 		// Resolve its stdio import before rustc's system libraries. Never
 		// introduce an SDK DLL dependency in the application being built.
-		if strings.HasPrefix(os.Getenv("CARGO_CRATE_NAME"), "build_script_") && os.Getenv("CARGO_BIN_NAME") == "" {
+		if strings.HasPrefix(os.Getenv("CARGO_CRATE_NAME"), "build_script_") &&
+			os.Getenv("CARGO_BIN_NAME") == "" && !slices.Contains(os.Args, "-shared") {
 			args = append(args, filepath.Join(bin, "build-script.a"))
 		}
 		args = append(args, os.Args[1:]...)

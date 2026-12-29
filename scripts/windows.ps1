@@ -37,8 +37,7 @@ foreach($tool in $rust.Keys) {
 # Package private child streams only for the pinned SDK tools. No system
 # DLLs, device definitions, access policies or installed applications change.
 $bin=Join-Path $sdk 'bin'
-$buildDir=Join-Path $cache ("build-"+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $buildDir | Out-Null
+$buildDir=(New-Item -ItemType Directory -Path (Join-Path $cache ("build-"+[guid]::NewGuid().ToString('N')))).FullName
 go run ./windows/cargo $bin $buildDir
 if ($LASTEXITCODE) {throw 'Cannot package Windows Cargo'}
 & "$bin\clang.exe" -O2 -shared '-Wl,--no-insert-timestamp' -o "$bin\chick-io.dll" windows/stdio.c "$buildDir\cargo.def"
@@ -53,6 +52,7 @@ $src=Join-Path $buildDir 'ninja-1.13.2'
 $path="$src\src\subprocess-win32.cc"
 $source=[IO.File]::ReadAllText($path)
 # Windows scopes LOCAL pipes to the current AppContainer.
+if (!$source.Contains('\\pipe\\ninja_pid')) {throw 'Unexpected Ninja pipe source'}
 $source=$source.Replace('\\pipe\\ninja_pid','\\pipe\\LOCAL\\ninja_pid')
 $start=$source.IndexOf('  SECURITY_ATTRIBUTES security_attributes;')
 $end=$source.IndexOf('  STARTUPINFOA startup_info;')
@@ -68,7 +68,15 @@ $inputPipe=@'
 
 '@
 [IO.File]::WriteAllText($path, $source.Substring(0,$start)+$inputPipe+$source.Substring($end))
-& "$bin\cmake.exe" -S $src -B "$src\out" -G 'MinGW Makefiles' "-DCMAKE_CXX_COMPILER=$bin\clang++.exe" "-DCMAKE_MAKE_PROGRAM=$bin\mingw32-make.exe" '-DCMAKE_EXE_LINKER_FLAGS=-static -Wl,--no-insert-timestamp -s' "-DCMAKE_CXX_FLAGS=-O1 -DNDEBUG `"-ffile-prefix-map=$($src.Replace('\','/'))=.`"" -DBUILD_TESTING=OFF
+# Keep the SDK fingerprint independent of the cache path and install time.
+$options=@(
+  "-DCMAKE_CXX_COMPILER=$bin\clang++.exe"
+  "-DCMAKE_MAKE_PROGRAM=$bin\mingw32-make.exe"
+  '-DCMAKE_EXE_LINKER_FLAGS=-static -Wl,--no-insert-timestamp -s'
+  "-DCMAKE_CXX_FLAGS=-O1 -DNDEBUG `"-ffile-prefix-map=$($src.Replace('\','/'))=.`""
+  '-DBUILD_TESTING=OFF'
+)
+& "$bin\cmake.exe" -S $src -B "$src\out" -G 'MinGW Makefiles' @options
 if ($LASTEXITCODE) {throw 'Ninja setup failed'}
 & "$bin\cmake.exe" --build "$src\out" --target ninja --parallel 2
 if ($LASTEXITCODE) {throw 'Ninja build failed'}
