@@ -179,8 +179,12 @@ func (b *windowsBackend) probe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("Windows isolation probe: %w", err)
 	}
+	return b.applyProbe(string(probe))
+}
+
+func (b *windowsBackend) applyProbe(probe string) error {
 	var cmake, cargo bool
-	switch string(probe) {
+	switch probe {
 	case "strict-v2 cargo cmake":
 		cargo, cmake = true, true
 	case "strict-v2 cargo":
@@ -192,19 +196,27 @@ func (b *windowsBackend) probe(ctx context.Context) error {
 	default:
 		return errors.New("invalid Windows isolation probe")
 	}
-	has := func(name string) bool {
-		f, e := os.Stat(filepath.Join(b.root, "bin", name))
-		return e == nil && f.Mode().IsRegular()
+	has := func(names ...string) bool {
+		for _, name := range names {
+			f, err := os.Stat(filepath.Join(b.root, "bin", name))
+			if err != nil || !f.Mode().IsRegular() {
+				return false
+			}
+		}
+		return true
 	}
 	b.offer.Operations = []string{job.C, job.CPP, job.PreC, job.PreCPP, job.Link}
-	if cmake && has("cmake.exe") && has("ninja.exe") {
+	cmake = cmake && has("cmake.exe", "ninja.exe")
+	rust := has("rustc.exe", "chicken-rust-link.exe")
+	cargo = cargo && rust && has("chicken-cargo.exe", "chick-io.dll", "build-script.a", "chicken-clang.exe", "chicken-clang++.exe")
+	if cmake {
 		b.offer.Operations = append(b.offer.Operations, job.CMake)
 	}
-	if has("rustc.exe") && has("chicken-rust-link.exe") {
+	if rust {
 		b.offer.Operations = append(b.offer.Operations, job.Lib, job.Entry, job.RustStart, job.RustLink, job.CargoLib)
-		if cargo && has("chicken-cargo.exe") && has("chick-io.dll") && has("build-script.a") && has("chicken-clang.exe") && has("chicken-clang++.exe") {
-			b.offer.Operations = append(b.offer.Operations, job.Cargo)
-		}
+	}
+	if cargo {
+		b.offer.Operations = append(b.offer.Operations, job.Cargo)
 	}
 	if !cargo || !cmake {
 		fmt.Fprintf(os.Stderr, "Chicken: Windows SDK project probes (cargo=%t, cmake=%t). Reinstall the current SDK for missing tools.\n", cargo, cmake)

@@ -52,7 +52,14 @@ func scratch(sid *windows.SID, name string) (string, error) {
 	}
 	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
 	sa.Length = uint32(unsafe.Sizeof(sa))
-	dir := filepath.Join(os.TempDir(), name)
+	// TEMP can contain an 8.3 alias such as RUNNER~1. Resolve the parent
+	// before dropping privileges. Cargo verifies unpack destinations by
+	// canonical path, and the LPAC cannot enumerate profile ancestors.
+	base, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return "", fmt.Errorf("resolve temporary directory: %w", err)
+	}
+	dir := filepath.Join(base, name)
 	if err = windows.CreateDirectory(windows.StringToUTF16Ptr(dir), &sa); err != nil {
 		return "", err
 	}

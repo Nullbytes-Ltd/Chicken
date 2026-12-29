@@ -3,14 +3,54 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"debug/pe"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
 	"github.com/Nullbytes-Ltd/Chicken/internal/deps"
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
-	"net/http"
-	"os"
-	"sync/atomic"
-	"testing"
 )
+
+func TestWindowsProjectCapabilities(t *testing.T) {
+	b := windowsBackend{root: t.TempDir(), offer: strict("windows-lpac", "test", "job-commit")}
+	bin := filepath.Join(b.root, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cmake.exe", "ninja.exe", "rustc.exe", "chicken-rust-link.exe", "chicken-cargo.exe", "chicken-clang.exe", "chicken-clang++.exe", "chick-io.dll", "build-script.a"} {
+		if err := os.WriteFile(filepath.Join(bin, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(probe string, cargo, cmake bool) {
+		t.Helper()
+		if err := b.applyProbe(probe); err != nil {
+			t.Fatal(err)
+		}
+		for kind, want := range map[string]bool{job.Cargo: cargo, job.CMake: cmake, job.PreC: true, job.PreCPP: true, job.CargoLib: true} {
+			if (b.offer.Check("test", kind) == nil) != want {
+				t.Fatalf("probe %q: %s support should be %t", probe, kind, want)
+			}
+		}
+	}
+	check("strict-v2 cargo cmake", true, true)
+	check("strict-v2 cmake", false, true)
+	check("strict-v2 cargo", true, false)
+	check("strict-v2", false, false)
+	check("strict-no-nul", false, false)
+	if err := b.applyProbe("strict-v2 cargo unexpected"); err == nil {
+		t.Fatal("accepted malformed probe")
+	}
+	if err := os.Remove(filepath.Join(bin, "build-script.a")); err != nil {
+		t.Fatal(err)
+	}
+	check("strict-v2 cargo cmake", false, true)
+}
 
 func TestWindowsIsolation(t *testing.T) {
 	dir := os.Getenv("CHICKEN_TEST_SDK")
@@ -197,5 +237,59 @@ func TestWindowsCargoCC(t *testing.T) {
 	}})
 	if err != nil || c.Load() != 1 || cpp.Load() != 1 || !bytes.HasPrefix(data, []byte("MZ")) {
 		t.Fatalf("Windows cc dispatch: C=%d C++=%d error=%v", c.Load(), cpp.Load(), err)
+	}
+}
+
+// Exercise the real child handles even on Windows versions where LPAC
+// already has native NUL access. The child writes much more than the pipe
+// buffer. Its output must be discarded without buffering it in the broker.
+func TestWindowsCargoChildStreams(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" {
+		t.Skip("requires staged SDK")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	j := job.Job{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Name: "Cargo.toml", Data: []byte("[package]\nname=\"streams\"\nversion=\"1.0.0\"\nedition=\"2021\"\n")},
+		{Name: "src/main.rs", Data: []byte("fn main(){}")},
+		{Name: "build.rs", Data: []byte(`
+use std::{env, io::{self, Read, Write}, process::{Command, Stdio}};
+use std::os::windows::io::AsRawHandle;
+extern "system" { fn GetFileType(h: *mut std::ffi::c_void) -> u32; }
+fn main() {
+    if env::args().nth(1).as_deref()==Some("child") {
+        for h in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+            if unsafe { GetFileType(h) } != 3 { std::process::exit(41); }
+        }
+        assert_eq!(io::stdin().read(&mut [0u8; 1]).unwrap(),0);
+        for _ in 0..64 {
+            io::stdout().write_all(&[1; 4096]).unwrap();
+            io::stderr().write_all(&[2; 4096]).unwrap();
+        }
+        return;
+    }
+    let status=Command::new(env::current_exe().unwrap()).arg("child")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert!(status.success(), "child status {status}");
+}`)},
+	}}
+	data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: http.NotFoundHandler()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := pe.NewFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exe.Close()
+	syms, err := exe.ImportedSymbols()
+	if err != nil || len(syms) == 0 {
+		t.Fatalf("missing application imports: %v", err)
+	}
+	for _, s := range syms {
+		if strings.HasSuffix(strings.ToLower(s), ":chick-io.dll") {
+			t.Fatalf("SDK dependency leaked into final executable: %s", s)
+		}
 	}
 }
