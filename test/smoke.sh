@@ -21,6 +21,16 @@ sed -i -e 's/"allow_busy": false/"allow_busy": true/' \
 "$chicken" build -o "$tmp/c" examples/c/main.c examples/c/sum.c examples/c/sum.h
 test "$("$tmp/c")" = 42
 
+# Project discovery, nested modules, a build script and a generated header.
+(cd examples/cargo && "$chicken" build -o "$tmp/cargo-local")
+test "$("$tmp/cargo-local")" = 21
+"$chicken" cargo -lib -package arithmetic -o "$tmp/libarithmetic.rlib" examples/cargo
+test "$(head -c 7 "$tmp/libarithmetic.rlib")" = '!<arch>'
+"$chicken" build -D DEMO_VALUE=12 -o "$tmp/cmake-local" examples/cmake/CMakeLists.txt
+test "$("$tmp/cmake-local")" = 24
+"$chicken" cmake -target arithmetic -o "$tmp/libarithmetic.a" examples/cmake
+test "$(head -c 7 "$tmp/libarithmetic.a")" = '!<arch>'
+
 # One ephemeral CA and two identities with separate purposes.
 (
  cd "$tmp"

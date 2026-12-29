@@ -112,7 +112,13 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, err
 	}
 	defer os.RemoveAll(dir)
 	cid := filepath.Join(dir, "container")
-	cmd := exec.CommandContext(ctx, r.path, r.args(slot, cid)...)
+	args := r.args(slot, cid)
+	if j.IsProject() {
+		// Native build systems need to execute probes and build scripts.
+		// The separate executable scratch mount only exists on the initiator.
+		args = append(args[:len(args)-3], "--tmpfs=/build:rw,nosuid,nodev,exec,size=384m,mode=1777", r.ID, args[len(args)-2], args[len(args)-1], "project")
+	}
+	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.WaitDelay = 2 * time.Second
 	var logbuf = capped{remaining: job.MaxLog}
 	var artifact = capped{remaining: j.OutputLimit()}

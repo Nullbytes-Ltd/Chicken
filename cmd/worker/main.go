@@ -35,8 +35,14 @@ func run() error {
 	if err = job.Decode(data, &j); err != nil {
 		return err
 	}
+	if j.IsProject() != (len(os.Args) == 4) {
+		return fmt.Errorf("incorrect worker mode")
+	}
 	if err = j.Validate(true); err != nil {
 		return err
+	}
+	if j.IsProject() {
+		return runProject(j)
 	}
 	dir, err := os.MkdirTemp("/tmp", "build-")
 	if err != nil {

@@ -24,11 +24,14 @@ const usage = `Chicken · distributed compilation for Linux
   chicken init                 create the host policy and credit ledger
   chicken status               show policy and current pool balance
   chicken build [-o FILE] [-workers local,https://host:7443] [TLS flags] FILE...
+  chicken build [-release] [-target NAME] [-o FILE] [DIRECTORY | MANIFEST]
+  chicken cargo [-package NAME] [-features LIST] [-lib | -target BIN] [DIRECTORY]
+  chicken cmake [-D NAME=value] [-target NAME] [DIRECTORY]
   chicken agent [-listen 127.0.0.1:7443] [TLS flags]
 
 TLS flags: -ca CA.pem -cert ID.pem -key ID.key
-List C/C++ sources and headers explicitly. For Rust, list the main file
-first, then each independent library crate. Only the initiator links.
+Without files, build detects Cargo.toml or CMakeLists.txt in the current
+directory. Pass options before paths. Only the initiator links.
 `
 
 func main() {
@@ -51,17 +54,28 @@ func run(ctx context.Context, args []string) error {
 	sub := args[0]
 	flags := flag.NewFlagSet(sub, flag.ContinueOnError)
 	var id remote.Identity
+	var opts job.Options
 	var output, workers, listen string
 	switch sub {
-	case "agent", "build":
+	case "agent", "build", job.Cargo, job.CMake:
 		flags.StringVar(&id.CA, "ca", "", "dedicated team CA certificate")
 		flags.StringVar(&id.Cert, "cert", "", "TLS certificate")
 		flags.StringVar(&id.Key, "key", "", "TLS private key")
 		if sub == "agent" {
 			flags.StringVar(&listen, "listen", "127.0.0.1:7443", "agent address")
 		} else {
-			flags.StringVar(&output, "o", "a.out", "executable path")
+			flags.StringVar(&output, "o", "a.out", "artifact path")
 			flags.StringVar(&workers, "workers", "local", "comma-separated local or HTTPS lanes")
+			flags.StringVar(&opts.Target, "target", "", "Cargo binary or CMake target")
+			flags.BoolVar(&opts.Release, "release", false, "use the release profile")
+			if sub != job.CMake {
+				flags.StringVar(&opts.Package, "package", "", "Cargo workspace package")
+				flags.StringVar(&opts.Features, "features", "", "comma-separated Cargo features")
+				flags.BoolVar(&opts.Library, "lib", false, "build the Cargo library")
+			}
+			if sub != job.Cargo {
+				flags.Func("D", "CMake cache entry NAME=value (repeatable)", func(s string) error { opts.Defines = append(opts.Defines, s); return nil })
+			}
 		}
 	case "init", "status":
 	default:
@@ -70,7 +84,7 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if sub != "build" && flags.NArg() != 0 {
+	if (sub == "agent" || sub == "init" || sub == "status") && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() <= 0 || os.Getuid() <= 0 {
@@ -122,6 +136,26 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		lanes = append(lanes, build.Worker{Name: s, Run: client})
+	}
+	kind, root, err := build.Discover(sub, flags.Args())
+	if err != nil {
+		return err
+	}
+	if kind != "" {
+		opts.Jobs = len(lanes)
+		j, err := build.Snapshot(kind, root, output, opts, id.CA, id.Cert, id.Key)
+		if err != nil {
+			return err
+		}
+		for _, lane := range lanes {
+			if lane.Name != "local" {
+				return errors.New("project dispatch needs an enabled compiler launcher")
+			}
+		}
+		return build.Project(ctx, j, output, local, os.Stderr)
+	}
+	if opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
+		return errors.New("project options require a Cargo or CMake project")
 	}
 	return build.Build(ctx, flags.Args(), output, lanes, local, os.Stderr)
 }

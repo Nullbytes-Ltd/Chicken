@@ -204,6 +204,11 @@ func Build(ctx context.Context, paths []string, output string, workers []Worker,
 	if err != nil {
 		return err
 	}
+	return Save(ctx, output, data)
+}
+
+// Save replaces the destination only after a complete artifact is available.
+func Save(ctx context.Context, output string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(output), ".chicken-")
 	if err != nil {
 		return err

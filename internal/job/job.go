@@ -33,9 +33,10 @@ type File struct {
 }
 
 type Job struct {
-	Kind  string `json:"kind"`
-	Input File   `json:"input"`
-	Files []File `json:"files,omitempty"`
+	Kind    string   `json:"kind"`
+	Input   File     `json:"input"`
+	Files   []File   `json:"files,omitempty"`
+	Project *Options `json:"project,omitempty"`
 }
 
 type Request struct {
@@ -91,6 +92,12 @@ func (j Job) Size() int {
 // Validate allows link jobs only on the initiating machine. No paths, argv,
 // environment variables or shell fragments are accepted from a caller.
 func (j Job) Validate(local bool) error {
+	if j.IsProject() || j.Project != nil {
+		if !local || !j.IsProject() || j.Project == nil {
+			return errors.New("project builds are local only")
+		}
+		return j.validateProject()
+	}
 	if len(j.Files) > MaxFiles {
 		return errors.New("too many files")
 	}
@@ -149,7 +156,7 @@ func Crate(name string) string { return strings.TrimSuffix(name, ".rs") }
 
 func (j Job) OutputLimit() int {
 	switch j.Kind {
-	case Link, RustLink, RustStart:
+	case Link, RustLink, RustStart, Cargo, CMake:
 		return MaxLink
 	}
 	return MaxObject

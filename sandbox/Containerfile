@@ -1,6 +1,7 @@
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    clang g++ libc6-dev rustc binutils && rm -rf /var/lib/apt/lists/*
+    clang g++ libc6-dev rustc cargo binutils cmake ninja-build make pkg-config \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /build /run/chicken
 COPY worker /usr/local/bin/worker
 USER 65534:65534
 WORKDIR /tmp

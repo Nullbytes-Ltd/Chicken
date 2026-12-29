@@ -32,7 +32,7 @@ func limits(name string, count int) ([]int64, error) {
 // Verify what the kernel actually applied before reading untrusted source.
 // A runtime warning about unavailable controllers must never be enough.
 func checkSandbox() error {
-	if os.Geteuid() != 65534 || os.Getegid() != 65534 || len(os.Args) != 3 {
+	if os.Geteuid() != 65534 || os.Getegid() != 65534 || !(len(os.Args) == 3 || len(os.Args) == 4 && os.Args[3] == "project") {
 		return errors.New("expected an isolated Chicken worker")
 	}
 	status, err := os.ReadFile("/proc/thread-self/status")
