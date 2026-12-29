@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -127,6 +128,12 @@ func (p Policy) spare(a, b sample) bool {
 		b.available >= int64(p.Memory+1024)*1024
 }
 
+// On admission the measured idle capacity must also cover the pool's
+// entire configured CPU budget. Running jobs count as busy on later probes.
+func (p Policy) fitsCPU(a, b sample, cores int) bool {
+	return (b.idle-a.idle)*int64(cores)*1000 >= (b.total-a.total)*int64(p.CPU)
+}
+
 func newProbe(p Policy) func(context.Context) error {
 	var last sample
 	return func(ctx context.Context) error {
@@ -134,7 +141,8 @@ func newProbe(p Policy) func(context.Context) error {
 			return ctx.Err()
 		}
 		var err error
-		if last.total == 0 {
+		first := last.total == 0
+		if first {
 			last, err = readSample()
 			if err != nil {
 				return err
@@ -149,7 +157,7 @@ func newProbe(p Policy) func(context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !p.spare(last, now) {
+		if !p.spare(last, now) || (first && !p.fitsCPU(last, now, runtime.NumCPU())) {
 			return ErrBusy
 		}
 		last = now

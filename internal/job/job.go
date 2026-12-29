@@ -55,7 +55,7 @@ func Decode(data []byte, out any) error {
 	if err := d.Decode(out); err != nil {
 		return err
 	}
-	if d.Decode(new(any)) != io.EOF {
+	if len(bytes.TrimSpace(data[d.InputOffset():])) != 0 {
 		return errors.New("trailing data")
 	}
 	return nil

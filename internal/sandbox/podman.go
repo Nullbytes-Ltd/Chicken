@@ -83,7 +83,9 @@ func (r *Runtime) args(slot int, cid string) []string {
 }
 
 type capped struct {
-	bytes.Buffer
+	// Do not embed Buffer. Its promoted ReadFrom would let io.Copy
+	// bypass Write when draining compiler pipes.
+	buf       bytes.Buffer
 	remaining int
 	overflow  bool
 }
@@ -91,7 +93,7 @@ type capped struct {
 // Keep draining after the cap. A chatty compiler cannot grow host logs.
 func (w *capped) Write(b []byte) (int, error) {
 	n := min(len(b), w.remaining)
-	w.Buffer.Write(b[:n])
+	w.buf.Write(b[:n])
 	w.remaining -= n
 	if n < len(b) {
 		w.overflow = true
@@ -129,10 +131,10 @@ func (r *Runtime) Execute(ctx context.Context, slot int, j job.Job) ([]byte, err
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("sandbox %w: %s", err, strings.TrimSpace(logbuf.String()))
+		return nil, fmt.Errorf("sandbox %w: %s", err, strings.TrimSpace(logbuf.buf.String()))
 	}
 	if artifact.overflow {
 		return nil, errors.New("oversize artifact")
 	}
-	return artifact.Bytes(), nil
+	return artifact.buf.Bytes(), nil
 }

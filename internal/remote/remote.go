@@ -76,8 +76,9 @@ func handler(image string, slots int, run Runner) http.Handler {
 			return
 		}
 		var req job.Request
-		// Valid source bytes are base64. Bound array allocation before decoding.
-		if bytes.Count(b, []byte("{")) > job.MaxFiles+3 || job.Decode(b, &req) != nil || req.Job.Validate(false) != nil {
+		// File bytes are base64 and valid names contain no commas. Limit
+		// separators before decoding to bound even arrays of null entries.
+		if bytes.Count(b, []byte(",")) > 2*job.MaxFiles+8 || job.Decode(b, &req) != nil || req.Job.Validate(false) != nil {
 			http.Error(w, "invalid compile request", http.StatusBadRequest)
 			return
 		}

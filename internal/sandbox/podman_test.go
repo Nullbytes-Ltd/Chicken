@@ -2,8 +2,12 @@ package sandbox
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
@@ -19,9 +23,11 @@ func TestPodmanRestrictions(t *testing.T) {
 		}
 	}
 	w := capped{remaining: 3}
-	w.Write([]byte("abcd"))
+	if _, err := io.Copy(&w, io.LimitReader(strings.NewReader("abcd"), 4)); err != nil {
+		t.Fatal(err)
+	}
 	w.Write([]byte("xyz"))
-	if !w.overflow || w.String() != "abc" {
+	if !w.overflow || w.buf.String() != "abc" {
 		t.Fatal("unbounded output")
 	}
 }
@@ -39,5 +45,13 @@ func TestRealWorker(t *testing.T) {
 	b, err := r.Execute(ctx, 0, j)
 	if err != nil || len(b) < 4 || string(b[:4]) != "\x7fELF" {
 		t.Fatalf("compile failed: %v", err)
+	}
+	// Ask the worker to require tighter limits than the runtime actually set.
+	// It must reject the environment even before reading the job.
+	args := r.args(0, filepath.Join(t.TempDir(), "cid"))
+	args[len(args)-2] = "250"
+	msg, err := exec.CommandContext(ctx, r.path, args...).CombinedOutput()
+	if err == nil || !strings.Contains(string(msg), "CPU quota not applied") {
+		t.Fatalf("unverified controller: %v %s", err, msg)
 	}
 }

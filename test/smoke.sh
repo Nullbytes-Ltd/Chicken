@@ -14,7 +14,9 @@ chicken="$PWD/bin/chicken"
 export XDG_CONFIG_HOME="$tmp/config"
 "$chicken" init
 # CI explicitly permits a busy host. The worker must still check its limits.
-sed -i 's/"allow_busy": false/"allow_busy": true/' "$XDG_CONFIG_HOME/chicken/host.json"
+sed -i -e 's/"allow_busy": false/"allow_busy": true/' \
+  -e 's/"slots": 1/"slots": 2/' -e 's/"cpu_millis": 500/"cpu_millis": 1000/' \
+  -e 's/"memory_mib": 768/"memory_mib": 1536/' "$XDG_CONFIG_HOME/chicken/host.json"
 
 "$chicken" build -o "$tmp/c" examples/c/main.c examples/c/sum.c examples/c/sum.h
 test "$("$tmp/c")" = 42
@@ -46,6 +48,8 @@ if curl --silent --max-time 3 --cacert "$tmp/ca.pem" "$url/" >/dev/null; then
   echo "Unauthenticated connection succeeded" >&2
   exit 1
 fi
+"$chicken" build "${tls[@]}" -workers "local,$url" -o "$tmp/hybrid" examples/c/main.c examples/c/sum.c examples/c/sum.h
+test "$("$tmp/hybrid")" = 42
 "$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/cpp" examples/cpp/main.cpp examples/cpp/answer.cpp
 test "$("$tmp/cpp")" = 42
 "$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/rust" examples/rust/main.rs examples/rust/math.rs
@@ -53,4 +57,4 @@ test "$("$tmp/rust")" = 42
 "$chicken" build "${tls[@]}" -workers "$url" -o "$tmp/hello" examples/rust/hello.rs
 test "$("$tmp/hello")" = 'Hello from Chicken!'
 "$chicken" status
-echo "Passed local C, remote C++, remote Rust library and standalone Rust builds."
+echo "Passed local and hybrid C, remote C++, remote Rust library and standalone Rust builds."
