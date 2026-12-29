@@ -38,6 +38,12 @@ write(app / "Info.plist", dict(info("dev.nullbytes.Chicken", "Broker", "APPL"), 
 
 # Resolve rustup shims and Homebrew symlinks before sealing the bundle.
 rust = Path(run("rustc", "--print", "sysroot")).resolve()
+host = run("rustc", "-vV").split("host: ")[1].splitlines()[0]
+if host not in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+    raise SystemExit("use a native macOS rustc")
+wasi = rust / "lib/rustlib/wasm32-wasip1/lib"
+if not list(wasi.glob("libstd-*.rlib")):
+    raise SystemExit("add the build-script target with rustup target add wasm32-wasip1")
 cc = Path(run("xcrun", "--find", "clang"))
 sdk = Path(run("xcrun", "--sdk", "macosx", "--show-sdk-path")).resolve()
 cmake = Path(shutil.which("cmake")).resolve()
@@ -56,14 +62,18 @@ for command in (["uname", "-m"], ["sw_vers", "-productVersion"],
                 [tools["RUSTC"], "-vV"], [cc, "--version"]):
     digest.update(run(*command).encode())
 for path in ("macos/Runner.m", "macos/Broker.m", "sandbox/provider.cmake",
-             svc / "MacOS/worker", project / "MacOS/launcher"):
+             svc / "MacOS/worker", project / "MacOS/launcher", project / "MacOS/cargo-runner"):
     digest.update(Path(path).read_bytes())
+for path in sorted(wasi.glob("*.rlib")):
+    digest.update(path.read_bytes())
 (app / "Resources/toolchain.sha256").write_text(digest.hexdigest() + "\n")
 
 def configure(contents, binaries):
     env = {k: str(v) for k, v in binaries.items()}
     env["PATH"] = ":".join(dict.fromkeys([str(p.parent) for p in binaries.values()] + ["/usr/bin", "/bin"]))
     env["SDKROOT"] = str(sdk)
+    if contents == project:
+        env["CHICKEN_APPLE_TARGET"] = host
     write(contents / "Resources/Tools.plist", env)
 
 

@@ -215,6 +215,14 @@ type cargoMessage struct {
 
 func cargo(o job.Options) (string, error) {
 	target := os.Getenv("CHICKEN_RUST_TARGET")
+	if runtime.GOOS == "darwin" {
+		// A target equal to the host still separates Cargo's host-side
+		// build dependencies from native application dependencies.
+		target = os.Getenv("CHICKEN_APPLE_TARGET")
+		if target == "" {
+			return "", errors.New("missing native Rust target in signed macOS tools")
+		}
+	}
 	if target == "disabled" {
 		return "", errors.New("Rust is unavailable for this platform")
 	}
@@ -242,7 +250,10 @@ func cargo(o job.Options) (string, error) {
 		args = append(args, "--features", o.Features)
 	}
 	cmd := tool("cargo", args...)
-	if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
+	if runtime.GOOS == "darwin" {
+		wrapper := filepath.Join(filepath.Dir(launcherPath), "cargo-runner")
+		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+wrapper, "CHICKEN_RUST_TARGET="+target)
+	} else if os.Getenv("CHICKEN_DISTRIBUTE") == "1" {
 		cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+launcherPath)
 	}
 	cmd.Stdout = nil

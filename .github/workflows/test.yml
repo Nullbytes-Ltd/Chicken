@@ -17,6 +17,9 @@ jobs:
           cache: true
       - name: Native macOS tests and signing
         run: |
+          rustup target add wasm32-wasip1
+          go -C macos/buildscript vet ./...
+          go -C macos/buildscript test -race -count=1 ./...
           CHICKEN_TEST_MAC_TOOLS=1 go test -count=1 -v -run TestMacCargoArguments ./cmd/launcher
           make test
           make macos

@@ -41,16 +41,8 @@ test "$("$tmp/c")" = 42
 # Project discovery, nested modules, a build script and a generated header.
 mkdir "$tmp/workspace with spaces"
 cp -R examples/cargo/{Cargo.toml,arithmetic,build.rs,src} "$tmp/workspace with spaces/"
-if (cd "$tmp/workspace with spaces" && "$chicken" build -o "$tmp/cargo-local") >"$tmp/workspace.log" 2>&1; then
-  test "$("$tmp/cargo-local")" = 21
-elif [[ $(uname -s) == Darwin ]] && grep -q 'failed to run custom build command' "$tmp/workspace.log" && grep -q 'Operation not permitted' "$tmp/workspace.log"; then
-  echo "macOS denied execution of a new Cargo build script. Checked failure without host fallback."
-  test ! -e "$tmp/cargo-local"
-else
-  cat "$tmp/workspace.log"
-  exit 1
-fi
-cat "$tmp/workspace.log"
+(cd "$tmp/workspace with spaces" && "$chicken" build -o "$tmp/cargo-local")
+test "$("$tmp/cargo-local")" = 21
 if [[ $(uname -s) == Darwin ]]; then
   "$chicken" cargo -o "$tmp/cargo-simple" examples/rust
   test "$("$tmp/cargo-simple")" = 42
@@ -112,14 +104,8 @@ test "$("$tmp/hello")" = 'Hello from Chicken!'
 test "$("$tmp/cmake-remote")" = 42
 grep -F "$url  clang-i  " "$tmp/cmake.log"
 grep -F "$url  clang-ii  " "$tmp/cmake.log"
-cargo_args=(-features double -target chicken-demo)
-cargo_manifest=examples/cargo/Cargo.toml
-if [[ $(uname -s) == Darwin ]]; then
-  cargo_args=(-release -target answer)
-  cargo_manifest=examples/rust/Cargo.toml
-fi
-"$chicken" cargo "${tls[@]}" -workers "$url" "${cargo_args[@]}" \
-  -o "$tmp/cargo-remote" "$cargo_manifest" 2>&1 | tee "$tmp/cargo.log"
+"$chicken" cargo "${tls[@]}" -workers "$url" -features double -target chicken-demo \
+  -o "$tmp/cargo-remote" examples/cargo/Cargo.toml 2>&1 | tee "$tmp/cargo.log"
 test "$("$tmp/cargo-remote")" = 42
 grep -F "$url  cargo-rlib  " "$tmp/cargo.log"
 source test/dependencies.sh

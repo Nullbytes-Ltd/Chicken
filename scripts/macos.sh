@@ -18,6 +18,7 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 CGO_ENABLED=1 go build -trimpath -o "$tmp/chicken" ./cmd/chicken
 CGO_ENABLED=0 go build -trimpath -o "$bin/worker" ./cmd/worker
 CGO_ENABLED=0 go build -trimpath -o "$project/Contents/MacOS/launcher" ./cmd/launcher
+CGO_ENABLED=0 go -C macos/buildscript build -mod=readonly -trimpath -o "$project/Contents/MacOS/cargo-runner" .
 cp sandbox/provider.cmake "$project/Contents/Resources/"
 xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Broker.m -o "$app/Contents/MacOS/Broker"
 xcrun clang -Wall -O2 -fobjc-arc -framework Foundation macos/Runner.m -o "$bin/Runner"
@@ -25,7 +26,7 @@ cp "$bin/worker" "$bin/Runner" "$project/Contents/MacOS/"
 python3 macos/package.py "$tmp"
 identity=${CHICKEN_SIGN_IDENTITY:--}
 sign() { codesign --force --timestamp=none --sign "$identity" "$@"; }
-for helper in "$bin/worker" "$project/Contents/MacOS/"{worker,launcher}; do
+for helper in "$bin/worker" "$project/Contents/MacOS/"{worker,launcher,cargo-runner}; do
   sign --entitlements "$tmp/inherit.plist" "$helper"
 done
 sign --entitlements "$tmp/sandbox.plist" "$svc"
