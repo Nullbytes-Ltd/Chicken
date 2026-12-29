@@ -1,0 +1,3 @@
+LIBRARY chick-io.dll
+EXPORTS
+CreateFileW

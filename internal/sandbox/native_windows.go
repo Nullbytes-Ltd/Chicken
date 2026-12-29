@@ -179,26 +179,35 @@ func (b *windowsBackend) probe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("Windows isolation probe: %w", err)
 	}
-	projects := string(probe) == "strict"
-	if !projects && string(probe) != "strict-no-nul" {
+	var cmake, cargo bool
+	switch string(probe) {
+	case "strict-v2 cargo cmake":
+		cargo, cmake = true, true
+	case "strict-v2 cargo":
+		cargo = true
+	case "strict-v2 cmake":
+		cmake = true
+	case "strict-v2", "strict", "strict-no-nul":
+		// Compile-only or old SDK. Require new child-process probes for projects.
+	default:
 		return errors.New("invalid Windows isolation probe")
 	}
 	has := func(name string) bool {
-		f, e := os.Stat(filepath.Join(b.root, "bin", name+".exe"))
+		f, e := os.Stat(filepath.Join(b.root, "bin", name))
 		return e == nil && f.Mode().IsRegular()
 	}
 	b.offer.Operations = []string{job.C, job.CPP, job.PreC, job.PreCPP, job.Link}
-	if projects && has("cmake") && has("mingw32-make") {
+	if cmake && has("cmake.exe") && has("ninja.exe") {
 		b.offer.Operations = append(b.offer.Operations, job.CMake)
 	}
-	if has("rustc") && has("chicken-rust-link") {
+	if has("rustc.exe") && has("chicken-rust-link.exe") {
 		b.offer.Operations = append(b.offer.Operations, job.Lib, job.Entry, job.RustStart, job.RustLink, job.CargoLib)
-		if projects && has("cargo") {
+		if cargo && has("chicken-cargo.exe") && has("chick-io.dll") && has("build-script.a") && has("chicken-clang.exe") && has("chicken-clang++.exe") {
 			b.offer.Operations = append(b.offer.Operations, job.Cargo)
 		}
 	}
-	if !projects {
-		fmt.Fprintln(os.Stderr, "Chicken: LPAC cannot open NUL on this host. Cargo and CMake projects are disabled. Direct compilation and linking remain available.")
+	if !cargo || !cmake {
+		fmt.Fprintf(os.Stderr, "Chicken: Windows SDK project probes (cargo=%t, cmake=%t). Reinstall the current SDK for missing tools.\n", cargo, cmake)
 	}
 	return nil
 }

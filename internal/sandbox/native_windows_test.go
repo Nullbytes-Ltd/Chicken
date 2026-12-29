@@ -19,7 +19,7 @@ func TestWindowsIsolation(t *testing.T) {
 	}
 	b := windowsBackend{root: dir, policy: pool.Default}
 	data, err := b.invoke(context.Background(), nil, 0, Services{})
-	if err != nil || (string(data) != "strict" && string(data) != "strict-no-nul") {
+	if err != nil || string(data) != "strict-v2 cargo cmake" {
 		t.Fatalf("probe: %q, %v", data, err)
 	}
 	b.offer = strict("windows-lpac", "test", "job-commit")
@@ -27,7 +27,7 @@ func TestWindowsIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{job.CMake, job.Cargo} {
-		if (b.offer.Check("test", kind) == nil) != (string(data) == "strict") {
+		if b.offer.Check("test", kind) != nil {
 			t.Fatalf("%s offered incorrectly under %q", kind, data)
 		}
 	}
@@ -46,8 +46,10 @@ func requireProjects(t *testing.T, b *windowsBackend) {
 	if err := b.probe(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if b.offer.Check("test", job.Cargo) != nil {
-		t.Skip("LPAC cannot open NUL on this host, tested rejection in TestWindowsIsolation")
+	for _, kind := range []string{job.Cargo, job.CMake} {
+		if err := b.offer.Check("test", kind); err != nil {
+			t.Fatalf("required %s project support: %v", kind, err)
+		}
 	}
 }
 

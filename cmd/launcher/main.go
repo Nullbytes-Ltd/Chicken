@@ -19,7 +19,14 @@ func main() {
 	if filepath.Base(os.Args[0]) == "chicken-rust-link.exe" {
 		bin := filepath.Join(os.Getenv("CHICKEN_SDK"), "bin")
 		lib := filepath.Join(os.Getenv("CHICKEN_SDK"), "lib", "rustlib", "x86_64-pc-windows-gnu", "lib", "self-contained")
-		args := append([]string{"-no-canonical-prefixes", "--ld-path=" + filepath.Join(bin, "ld.lld.exe"), "-L" + lib}, os.Args[1:]...)
+		args := []string{"-no-canonical-prefixes", "--ld-path=" + filepath.Join(bin, "ld.lld.exe"), "-L" + lib}
+		// Rust std in build.rs (including cc-rs) creates child streams too.
+		// Resolve its stdio import before rustc's system libraries. Never
+		// introduce an SDK DLL dependency in the application being built.
+		if strings.HasPrefix(os.Getenv("CARGO_CRATE_NAME"), "build_script_") && os.Getenv("CARGO_BIN_NAME") == "" {
+			args = append(args, filepath.Join(bin, "build-script.a"))
+		}
+		args = append(args, os.Args[1:]...)
 		if err := local(filepath.Join(bin, "clang.exe"), args); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

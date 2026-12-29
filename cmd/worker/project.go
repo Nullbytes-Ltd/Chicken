@@ -41,7 +41,34 @@ func macTool(name string) string {
 }
 
 func windowsTool(name string) string {
+	if name == "cargo" {
+		name = "chicken-cargo"
+	}
 	return filepath.Join(os.Getenv("CHICKEN_SDK"), "bin", name+".exe")
+}
+
+// Probe child creation in the same disposable LPAC and Job Object as
+// the isolation checks. Never grant a project relay for these fixed inputs.
+func probeWindowsProjects() error {
+	probe := "strict-v2"
+	files := map[string]string{
+		"Cargo.toml":  "[package]\nname=\"probe\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[lib]\npath=\"lib.rs\"\n",
+		"lib.rs":      "",
+		"build.ninja": "rule check\n  command = " + filepath.ToSlash(windowsTool("cmake")) + " -E true\nbuild check: check\n",
+	}
+	for path, data := range files {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			return err
+		}
+	}
+	if tool("cargo", "fetch", "--offline").Run() == nil {
+		probe += " cargo"
+	}
+	if tool("ninja", "-j1", "check").Run() == nil {
+		probe += " cmake"
+	}
+	_, err := fmt.Print(probe)
+	return err
 }
 
 // The Windows broker constructs an allowlisted environment from scratch.
@@ -329,8 +356,7 @@ func cmake(o job.Options) (string, error) {
 	args := []string{"-S", sourceRoot, "-B", buildRoot, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + profile, "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + providerPath}
 	if runtime.GOOS == "windows" {
 		args = append(args, "-DCMAKE_C_COMPILER="+filepath.ToSlash(windowsTool("clang")), "-DCMAKE_CXX_COMPILER="+filepath.ToSlash(windowsTool("clang++")), "-DCMAKE_EXE_LINKER_FLAGS=-static -no-canonical-prefixes --ld-path="+filepath.ToSlash(windowsTool("ld.lld")))
-		args[5] = "MinGW Makefiles"
-		args = append(args, "-DCMAKE_MAKE_PROGRAM="+filepath.ToSlash(windowsTool("mingw32-make")))
+		args = append(args, "-DCMAKE_MAKE_PROGRAM="+filepath.ToSlash(windowsTool("ninja")))
 	}
 	if runtime.GOOS == "darwin" {
 		args = append(args, "-DCMAKE_OSX_SYSROOT="+os.Getenv("SDKROOT"), "-DCMAKE_MAKE_PROGRAM="+macTool("ninja"))
