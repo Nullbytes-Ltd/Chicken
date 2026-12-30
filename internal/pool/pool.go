@@ -62,6 +62,27 @@ func (p Policy) PreprocessedLimit() int {
 	return min(job.MaxPreprocessed, mib*((1<<20)/16))
 }
 
+// Each direction is limited to 1/16 of a slot. The receiving end also
+// checks its own ceiling, independently of advertised limits.
+func (p Policy) FilterLimit() int {
+	if p.Slots < 1 {
+		return 0
+	}
+	_, mib := p.PerSlot()
+	return min(job.MaxFilter, mib*((1<<20)/16))
+}
+
+func (p Policy) CheckStream(j job.Job) error {
+	if job.FilterV2(j.Kind) {
+		if max(j.Size(), j.OutputLimit()) > p.FilterLimit() {
+			return errors.New("signed filter exceeds slot budget")
+		}
+	} else if j.Streamed() && j.Size() > p.PreprocessedLimit() {
+		return errors.New("preprocessed input exceeds slot budget")
+	}
+	return nil
+}
+
 func (p Policy) Cost(size int, elapsed time.Duration) int64 {
 	cpu, mem := p.PerSlot()
 	ms := min(max(elapsed.Milliseconds(), 1), int64(p.Seconds)*1000)
@@ -139,8 +160,8 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 	if err := j.Validate(true); err != nil {
 		return job.Result{Error: err.Error()}
 	}
-	if j.Streamed() && j.Size() > p.Policy.PreprocessedLimit() {
-		return job.Result{Error: "preprocessed input exceeds slot budget"}
+	if err := p.Policy.CheckStream(j); err != nil {
+		return job.Result{Error: err.Error()}
 	}
 	// Check pressure again during execution. An unavailable sensor fails closed.
 	check := newProbe(p.Policy)
@@ -153,7 +174,11 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 	}
 	defer unlock()
 	maxTime := time.Duration(p.Policy.Seconds) * time.Second
-	reserve := p.Policy.Cost(j.Size(), maxTime)
+	reservedBytes := j.Size()
+	if job.FilterV2(j.Kind) {
+		reservedBytes += j.OutputLimit()
+	}
+	reserve := p.Policy.Cost(reservedBytes, maxTime)
 	if _, err = p.adjust(reserve); err != nil {
 		return job.Result{Error: err.Error()}
 	}
@@ -183,7 +208,11 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 	if monitored.Err() != nil {
 		err = context.Cause(monitored)
 	}
-	result.Credits = p.Policy.Cost(j.Size(), time.Since(start))
+	chargedBytes := j.Size()
+	if job.FilterV2(j.Kind) {
+		chargedBytes += min(len(data), j.OutputLimit())
+	}
+	result.Credits = p.Policy.Cost(chargedBytes, time.Since(start))
 	if _, e := p.adjust(result.Credits - reserve); e != nil {
 		result.Credits = reserve
 		result.Error = "credit settlement failed, check host ledger"

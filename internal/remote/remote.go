@@ -62,13 +62,14 @@ func readCompileRequest(r *http.Request, local bool) (job.Request, int) {
 	if r.Header.Get("Content-Encoding") != "" {
 		return req, http.StatusUnsupportedMediaType
 	}
-	if r.Header.Get("Content-Type") == job.StreamType {
+	media := r.Header.Get("Content-Type")
+	if media == job.StreamType || media == job.FilterType {
 		if r.ContentLength <= 0 || len(r.TransferEncoding) != 0 {
 			return req, http.StatusLengthRequired
 		}
 		var err error
 		req, err = job.ReadFrame(r.Body, r.ContentLength)
-		if err != nil || local && (req.Image != "" || req.Offer != "") {
+		if err != nil || job.FilterV2(req.Job.Kind) != (media == job.FilterType) || local && (req.Image != "" || req.Offer != "") {
 			return req, http.StatusBadRequest
 		}
 		return req, 0
@@ -127,6 +128,14 @@ func handler(offer job.Capabilities, policy pool.Policy, run Runner) http.Handle
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
 			return
 		}
+		if job.FilterV2(req.Job.Kind) {
+			if max(req.Job.Size(), req.Job.OutputLimit()) > offer.MaxFilter || policy.CheckStream(req.Job) != nil {
+				http.Error(w, "filter exceeds slot budget", http.StatusRequestEntityTooLarge)
+				return
+			}
+			job.WriteFilterResult(w, run(r.Context(), req.Job), req.Job.OutputLimit())
+			return
+		}
 		if req.Job.Streamed() && req.Job.Size() > min(offer.MaxPreprocessed, policy.PreprocessedLimit()) {
 			http.Error(w, "preprocessed input exceeds slot budget", http.StatusRequestEntityTooLarge)
 			return
@@ -172,6 +181,7 @@ func publicOffer(offer job.Capabilities) job.Capabilities {
 	// Local project and link operations are never available on the wire.
 	var ops []string
 	filters := false
+	largeFilters := false
 	for _, kind := range offer.Operations {
 		switch kind {
 		case job.C, job.CPP, job.Entry, job.Lib, job.PreC, job.PreCPP, job.CargoLib:
@@ -180,12 +190,16 @@ func publicOffer(offer job.Capabilities) job.Capabilities {
 			if _, _, ok := job.NULFilter(kind); ok && offer.Check(offer.Image, kind) == nil {
 				ops = append(ops, kind)
 				filters = true
+				largeFilters = largeFilters || job.FilterV2(kind)
 			}
 		}
 	}
 	offer.Operations = ops
 	if !filters {
 		offer.WindowsNUL = ""
+	}
+	if !largeFilters {
+		offer.MaxFilter = 0
 	}
 	return offer
 }
@@ -238,29 +252,34 @@ func negotiateFor(ctx context.Context, client *http.Client, addr, image, kind, m
 var errStreamLimit = errors.New("worker does not accept a preprocessed stream of this size")
 
 func negotiateSize(ctx context.Context, client *http.Client, addr, image, kind, mode string, streamSize int) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(addr, "/")+discovery, nil)
+	offer, err := fetchOffer(ctx, client, addr, image, kind, mode)
 	if err != nil {
-		return "", err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	raw, err := job.Read(res.Body, 8192)
-	var offer job.Capabilities
-	if res.StatusCode != 200 || err != nil || job.Decode(raw, &offer) != nil {
-		return "", errors.New("worker has no valid capability offer, check Chicken versions")
-	}
-	if err := offer.CheckFor(mode, image, kind); err != nil {
 		return "", err
 	}
 	if streamSize > offer.MaxPreprocessed {
 		return "", errStreamLimit
 	}
 	return offer.Digest(), nil
+}
+
+func fetchOffer(ctx context.Context, client *http.Client, addr, image, kind, mode string) (job.Capabilities, error) {
+	var offer job.Capabilities
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(addr, "/")+discovery, nil)
+	if err != nil {
+		return offer, err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return offer, err
+	}
+	defer res.Body.Close()
+	raw, err := job.Read(res.Body, 8192)
+	if res.StatusCode != 200 || err != nil || job.Decode(raw, &offer) != nil {
+		return offer, errors.New("worker has no valid capability offer, check Chicken versions")
+	}
+	return offer, offer.CheckFor(mode, image, kind)
 }
 
 func Client(addr string, id Identity, image string) (Runner, error) {
@@ -323,18 +342,31 @@ func dispatch(client *http.Client, addr, image string, policy pool.Policy, filte
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
-		size := 0
-		if j.Streamed() {
-			size = j.Size()
-		}
-		digest, err := negotiateSize(ctx, client, addr, image, j.Kind, policy.Mode, size)
-		if errors.Is(err, errStreamLimit) {
-			// Preflight only. No bytes have gone to the peer. The project
-			// relay will request the original local compiler invocation.
-			return job.Result{}
-		}
-		if err != nil {
-			return job.Result{Error: err.Error()}
+		var digest string
+		if job.FilterV2(j.Kind) {
+			offer, err := fetchOffer(ctx, client, addr, image, j.Kind, policy.Mode)
+			if err != nil {
+				return job.Result{Error: err.Error()}
+			}
+			j, err = j.LimitFilter(min(policy.FilterLimit(), offer.MaxFilter))
+			if err != nil {
+				return job.Result{Error: err.Error()}
+			}
+			digest = offer.Digest()
+		} else {
+			size := 0
+			if j.Streamed() {
+				size = j.Size()
+			}
+			var err error
+			digest, err = negotiateSize(ctx, client, addr, image, j.Kind, policy.Mode, size)
+			if errors.Is(err, errStreamLimit) {
+				// Only compiler units may fall back to their original local invocation.
+				return job.Result{}
+			}
+			if err != nil {
+				return job.Result{Error: err.Error()}
+			}
 		}
 		req, err := job.CompileRequest(ctx, strings.TrimSuffix(addr, "/")+endpoint, job.Request{Image: image, Job: j, Offer: digest})
 		if err != nil {
@@ -357,6 +389,9 @@ func dispatch(client *http.Client, addr, image string, policy pool.Policy, filte
 				msg = "worker busy"
 			}
 			return job.Result{Error: fmt.Sprintf("%s (HTTP %d)", msg, res.StatusCode)}
+		}
+		if job.FilterV2(j.Kind) {
+			return job.ReadFilterResult(res, j.OutputLimit())
 		}
 		raw, err := job.Read(res.Body, 12<<20)
 		var result job.Result

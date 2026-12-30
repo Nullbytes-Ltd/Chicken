@@ -88,9 +88,9 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&id.Key, "key", "", "TLS private key")
 		if sub == "agent" {
 			flags.StringVar(&listen, "listen", "127.0.0.1:7443", "agent address")
-			flags.Func("allow-nul-filter", "approve a registered signed Windows stdin filter by name (repeatable)", addFilter)
+			flags.Func("allow-nul-filter", "approve a registered signed Windows filter and its argument template (repeatable)", addFilter)
 		} else {
-			flags.Func("nul-filter", "route one registered signed Windows stdin filter to NAME=https://host:port (repeatable)", addFilter)
+			flags.Func("nul-filter", "route one registered signed Windows filter to NAME=https://host:port (repeatable)", addFilter)
 			flags.StringVar(&output, "o", "a.out", "artifact path")
 			flags.BoolVar(&offline, "offline", false, "use only cached project dependencies")
 			flags.BoolVar(&refresh, "refresh", false, "download fresh project dependencies")

@@ -20,8 +20,8 @@ type Services struct {
 }
 
 func workerInput(p pool.Policy, j job.Job) (io.Reader, error) {
-	if j.Streamed() && j.Size() > p.PreprocessedLimit() {
-		return nil, errors.New("preprocessed input exceeds slot budget")
+	if err := p.CheckStream(j); err != nil {
+		return nil, err
 	}
 	return job.WorkerInput(j)
 }

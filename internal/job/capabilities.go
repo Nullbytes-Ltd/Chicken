@@ -25,6 +25,7 @@ type Capabilities struct {
 	Deadline        bool     `json:"deadline"`
 	Operations      []string `json:"operations"`
 	MaxPreprocessed int      `json:"max_preprocessed_bytes,omitempty"`
+	MaxFilter       int      `json:"max_filter_bytes,omitempty"`
 	WindowsNUL      string   `json:"windows_nul,omitempty"`
 }
 
@@ -42,6 +43,9 @@ func (c Capabilities) CheckNativeNUL() error {
 
 // The caller supplies the local owner's decision. A peer can never select it.
 func (c Capabilities) CheckFor(mode, image, kind string) error {
+	if c.MaxFilter < 0 || c.MaxFilter > MaxFilter || FilterV2(kind) && c.MaxFilter == 0 {
+		return errors.New("invalid or missing signed filter budget")
+	}
 	if c.MaxPreprocessed != 0 && (c.MaxPreprocessed < MaxInput || c.MaxPreprocessed > MaxPreprocessed) {
 		return errors.New("invalid preprocessed input limit")
 	}

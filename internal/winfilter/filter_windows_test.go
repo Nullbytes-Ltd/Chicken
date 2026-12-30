@@ -54,6 +54,30 @@ func TestRejectFilterDrift(t *testing.T) {
 		t.Fatal("tool writable while selected")
 	}
 	f.Close()
+	write("filter.sha256", "v2:"+pin)
+	reject("vendor")
+	for _, args := range []string{"{input}\n{input}", "{output}\n{output}", "@options", "--arg=../escape", "/R\n&", "{other}", "/R\r\n{output}", strings.Repeat("-x\n", 32) + "-x"} {
+		write("filter.args", args)
+		reject("vendor")
+	}
+	write("filter.args", "-O2\n{input}\n-o\n{output}")
+	first, tool, err := Open(root, "vendor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool.Close()
+	if len(tool.Args) != 4 || tool.Args[1] != "{input}" {
+		t.Fatal("changed arguments")
+	}
+	write("filter.args", "-O3\n{input}\n-o\n{output}")
+	second, tool, err := Open(root, "vendor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool.Close()
+	if first == second || first == kind {
+		t.Fatal("template was not pinned")
+	}
 	write("vendor.exe", "different bytes")
 	reject("vendor")
 }

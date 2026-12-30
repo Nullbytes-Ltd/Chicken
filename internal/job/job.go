@@ -93,10 +93,24 @@ func Header(name string) bool { return header.MatchString(name) }
 
 func FilterName(name string) bool { return filterName.MatchString(name) }
 
-// NULFilter recognizes only an exact, pinned, argument-free operation.
+// V2 also pins the owner-installed argument template. Neither version
+// accepts arguments, paths or executable bytes from the remote caller.
+func FilterV2(kind string) bool { return strings.HasPrefix(kind, "nul-filter-v2:") }
+
 func NULFilter(kind string) (name, pin string, ok bool) {
 	id, prefixed := strings.CutPrefix(kind, "nul-filter-v1:")
-	if !prefixed {
+	if FilterV2(kind) {
+		id = strings.TrimPrefix(kind, "nul-filter-v2:")
+		var template string
+		index := strings.LastIndexByte(id, ':')
+		if index < 0 {
+			return "", "", false
+		}
+		id, template = id[:index], id[index+1:]
+		if !filterPin.MatchString(template) {
+			return "", "", false
+		}
+	} else if !prefixed {
 		return "", "", false
 	}
 	name, pin, ok = strings.Cut(id, ":")
@@ -120,6 +134,16 @@ func (j Job) Size() int {
 // Validate allows projects and links only on the initiating machine. All
 // distributed compiler options and source paths have narrow allowlists.
 func (j Job) Validate(local bool) error {
+	if FilterV2(j.Kind) {
+		_, _, ok := NULFilter(j.Kind)
+		if !ok || j.stream == nil || j.stream.r == nil || j.stream.size < 1 || j.stream.size > MaxFilter ||
+			j.stream.output < 1 || j.stream.output > MaxFilter || j.Input.Name != "" || j.Input.Executable ||
+			len(j.Input.Data) != 0 || len(j.Files) != 0 || j.Project != nil || len(j.Flags) != 0 ||
+			j.CrateName != "" || j.Edition != "" {
+			return errors.New("invalid signed filter stream")
+		}
+		return nil
+	}
 	if j.stream != nil && (j.Kind != PreC && j.Kind != PreCPP || j.stream.r == nil ||
 		j.stream.size <= MaxInput || j.stream.size > MaxPreprocessed || len(j.Input.Data) != 0) {
 		return errors.New("invalid preprocessed stream")
@@ -207,6 +231,9 @@ func (j Job) Validate(local bool) error {
 func Crate(name string) string { return strings.TrimSuffix(name, ".rs") }
 
 func (j Job) OutputLimit() int {
+	if FilterV2(j.Kind) && j.stream != nil {
+		return j.stream.output
+	}
 	switch j.Kind {
 	case Link, RustLink, RustStart, Cargo, CMake:
 		return MaxLink

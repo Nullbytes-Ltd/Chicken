@@ -75,7 +75,9 @@ On a `private` host, Windows [checks resource access against the LPAC token](htt
 
 ### Remote signed filters
 
-Use this for a standalone signed tool that accepts **no arguments**, reads one nonempty input from stdin (up to 2 MiB) and writes one nonempty result to stdout (up to 8 MiB). The tool must finish without starting other programs. Only approve a tool you trust to process arbitrary data safely. Never register shells, script interpreters, build drivers, linkers or programs that execute input. A valid signature alone cannot establish what a program does.
+Use this for a standalone signed tool that reads one nonempty input and produces one nonempty result. The basic registration below accepts no arguments and uses stdin (up to 2 MiB) and stdout (up to 8 MiB). For other supported interfaces, select [fixed arguments and larger files](#fixed-arguments-and-larger-files) at registration. Both use the same agent and project flags.
+
+The tool must finish without starting other programs. Only approve a tool and options you trust to process arbitrary data safely. Never register shells, script interpreters, build drivers, linkers or programs that execute input. A valid signature alone cannot establish what a program does.
 
 1. Install the same current SDK on both machines. With Chicken stopped, register the identical tool on both, using a lowercase alias and a SHA-256 digest obtained independently from the publisher. The installer checks the pin and [Windows signing trust](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature). Account for the registration on any other compiler lanes that must share the SDK fingerprint.
 
@@ -106,9 +108,43 @@ execute_process(COMMAND vendor-gen
   COMMAND_ERROR_IS_FATAL ANY)
 ```
 
-Use `Command::new("vendor-gen")` with piped stdin and stdout from Rust. Invoking a vendor executable by absolute path bypasses the alias. Repeat the two approval flags for additional names, up to 16 per command. Each route processes one invocation at a time. An explicit route applies even on a native initiator. Without a route, the registered alias retains its local `-NativeNul` behavior. The separate `-require-native-nul` flag always requires device access on the initiator.
+Use `Command::new("vendor-gen")` with piped stdin and stdout from Rust. Invoking a vendor executable by absolute path bypasses the alias. Repeat the two approval flags for additional names, up to 16 per command. Each route processes one invocation at a time. An explicit route applies even on a native initiator. Without a route, the basic registration retains its local `-NativeNul` behavior. The separate `-require-native-nul` flag always requires device access on the initiator.
 
-Before each upload the initiator checks the mTLS peer's exact operation, tool pin, SDK image, native device capability and Strict LPAC limits. The worker checks the accepted offer, reserves a normal slot and credits, and checks the actual LPAC token for native device access. It rehashes the installed binary and holds a read lock through execution. The offline Job Object permits two processes, the guarded worker and the filter. Normal CPU, aggregate memory, host pressure, timeout and cleanup rules apply. Errors stop the invocation without trying another host or falling back locally. The agent gets only the filter request and stdin bytes. It has no project pipe, signing keys or dependency service inside the sandbox.
+Before each upload the initiator checks the mTLS peer's exact operation, tool pin, SDK image, native device capability and Strict LPAC limits. The worker checks the accepted offer, reserves a normal slot and credits, and checks the actual LPAC token for native device access. It rehashes the installed binary and holds a read lock through execution. The offline Job Object permits two processes, the guarded worker and the filter. Normal CPU, aggregate memory, host pressure, timeout and cleanup rules apply. Errors stop the invocation without trying another host or falling back locally. The agent gets only the filter request and input bytes. It has no project pipe, TLS keys or dependency service inside the sandbox.
+
+#### Fixed arguments and larger files
+
+Install the updated SDK on both hosts. Instead of the basic registration in step 1, use the same `-FilterArgument` list on both. For a tool that takes a format flag and two filenames, the owner can register the following invocation.
+
+```powershell
+$template = @('--format=header', '{input}', '-o', '{output}')
+./scripts/windows-tool.ps1 -Name vendor-gen -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -NativeNul -RemoteFilter -FilterArgument $template
+```
+
+Follow steps 2 and 3 above. The initiating CMake project can then use its own filenames, including spaces.
+
+```cmake
+execute_process(COMMAND vendor-gen --format=header "my schema.txt" -o "generated.h"
+  COMMAND_ERROR_IS_FATAL ANY)
+```
+
+In a Cargo `build.rs`, use `Command::new("vendor-gen").args(["--format=header", "my schema.txt", "-o"]).arg(out_dir.join("generated.h"))` and check the exit status. The output parent must exist. Chicken replaces an existing regular result only after receiving the complete new file.
+
+| Registration option | Input | Output |
+| --- | --- | --- |
+| `-FilterArgument @('--format=header','{input}','-o','{output}')` | One file | One file |
+| `-FilterArgument @('--version=2','{input}')` | One file | stdout |
+| `-FilterArgument @('-o','{output}')` | stdin | One file |
+| `-FilterArgument @('--format=header')` | stdin | stdout |
+| `-LargeIO` without arguments | stdin | stdout |
+
+Each list contains 1–32 tokens. Literal options and values are case-sensitive and must appear in order. Use simple ASCII words, numbers and options such as `-O2`, `--mode=table` or `/R`. The installer rejects shell syntax, response files and embedded paths. Register a separate alias for each approved variant. Each optional placeholder occupies one entire argument and may appear once. These registrations require an explicit route, including on a native initiator.
+
+Paths must resolve to distinct regular files under the initiating job's workspace. Use relative paths without `..` or absolute paths inside that workspace. Device names, alternate streams, network paths, reparse points and hard-linked files are rejected. Only the launcher sees project filenames. The signed program receives the approved literals and fixed `input.bin` and `output.bin` names for the corresponding placeholders. Tools that infer behavior from extensions, need additional files or spawn children are outside this interface.
+
+**Transfer limits.** Each direction is capped at the smallest of 32 MiB, one-sixteenth of the initiator's slot memory and one-sixteenth of the worker's slot memory. A 256 MiB slot allows 16 MiB each way. Both modes above with fixed arguments or `-LargeIO` use uncompressed binary transfers. The worker reserves credits for the input, maximum permitted result and full deadline, then settles using input bytes, returned bytes and elapsed time. The project allows two concurrent stdin staging files and processes one large transfer at a time. The original 24 MiB project snapshot limit is unchanged. Larger inputs can be generated during the build.
+
+Windows checks the size of a named output after the program exits and before returning it. The transfer limit cannot enforce a scratch volume quota while the tool writes. See [isolation and limits](#isolation-and-limits).
 
 ## Child streams when Windows denies NUL
 

@@ -188,6 +188,13 @@ func compile(ctx context.Context, c *http.Client, j job.Job) ([]byte, error) {
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("relay rejected %s (%d)", j.Input.Name, res.StatusCode)
 	}
+	if job.FilterV2(j.Kind) {
+		result := job.ReadFilterResult(res, j.OutputLimit())
+		if result.Error != "" {
+			return nil, errors.New(result.Error)
+		}
+		return result.Data, nil
+	}
 	raw, err := job.Read(res.Body, 12<<20)
 	var result job.Result
 	if err != nil || job.Decode(raw, &result) != nil {

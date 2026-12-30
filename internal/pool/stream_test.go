@@ -53,3 +53,37 @@ func TestStreamAdmissionAndCredits(t *testing.T) {
 		t.Fatal("incorrect settlement", n, err)
 	}
 }
+
+func TestFilterReservation(t *testing.T) {
+	p := testPool(t)
+	p.Policy.Memory = 256
+	kind := "nul-filter-v2:vendor:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64)
+	limit := p.Policy.FilterLimit()
+	if limit != 16<<20 {
+		t.Fatal(limit)
+	}
+	run := func(size, output int) job.Result {
+		j, err := job.StreamFilter(kind, size, output, strings.NewReader(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Run(context.Background(), j, func(context.Context, int, job.Job) ([]byte, error) {
+			spent, err := p.Spent()
+			if err != nil || spent != p.Policy.Cost(size+output, time.Duration(p.Policy.Seconds)*time.Second) {
+				t.Fatal("missing reservation", spent, err)
+			}
+			return []byte("result"), nil
+		})
+	}
+	if run(limit+1, 1).Error == "" || run(1, limit+1).Error == "" {
+		t.Fatal("slot limit ignored")
+	}
+	p.Policy.Credits = p.Policy.Cost(limit, time.Duration(p.Policy.Seconds)*time.Second)
+	if r := run(limit, limit); r.Error != ErrCredits.Error() || r.Credits != 0 {
+		t.Fatal("missing output reservation", r)
+	}
+	p.Policy.Credits = 10000
+	if r := run(limit, limit); r.Error != "" || r.Credits < p.Policy.Cost(limit+6, time.Millisecond) || r.Credits >= p.Policy.Cost(2*limit, time.Millisecond) {
+		t.Fatal("unexpected charge", r)
+	}
+}

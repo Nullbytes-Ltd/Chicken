@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,11 +97,71 @@ func runFilter(j job.Job) error {
 	if kind != j.Kind {
 		return fmt.Errorf("signed filter pin changed")
 	}
-	// No shell, project, arguments, temporary input files or relay handles.
+	if job.FilterV2(kind) {
+		return runFileFilter(j, f)
+	}
 	cmd := exec.Command(f.Name())
 	cmd.Stdin = bytes.NewReader(j.Input.Data)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// Finish the fixed-size transfer before the tool can observe any bytes.
+// Only this fresh LPAC scratch directory contains the two working files.
+func runFileFilter(j job.Job, tool *winfilter.Tool) error {
+	const input, output = "input.bin", "output.bin"
+	tmp, err := os.OpenFile(input, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = j.CopySource(tmp)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	src, err := winfilter.ReadRegular(input)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	useInput, useOutput := false, false
+	args := append([]string(nil), tool.Args...)
+	for i, token := range args {
+		switch token {
+		case "{input}":
+			args[i], useInput = input, true
+		case "{output}":
+			args[i], useOutput = output, true
+		}
+	}
+	cmd := exec.Command(tool.Name(), args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = src, os.Stdout, os.Stderr
+	if useInput {
+		cmd.Stdin = os.Stdin
+	} // the job pipe is at EOF
+	if useOutput {
+		cmd.Stdout = os.Stderr
+	}
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if !useOutput {
+		return nil
+	}
+	result, err := winfilter.ReadRegular(output)
+	if err != nil {
+		return err
+	}
+	defer result.Close()
+	info, err := result.Stat()
+	if err != nil || info.Size() < 1 || info.Size() > int64(j.OutputLimit()) {
+		return fmt.Errorf("invalid signed filter output size (limit %d)", j.OutputLimit())
+	}
+	_, err = io.CopyN(os.Stdout, result, info.Size())
+	return err
 }
 
 func systemRedirects() bool {

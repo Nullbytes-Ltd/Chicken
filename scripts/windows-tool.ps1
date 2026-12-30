@@ -8,6 +8,8 @@ param(
     [switch]$DirectNul,
     [switch]$NativeNul,
     [switch]$RemoteFilter,
+    [switch]$LargeIO,
+    [ValidateCount(1,32)][string[]]$FilterArgument,
     [ValidatePattern('^[a-zA-Z_][a-zA-Z0-9_]{0,62}\z')][string]$StreamEnvironment
 )
 $ErrorActionPreference='Stop'
@@ -20,6 +22,23 @@ if ($RemoteFilter -and (!$NativeNul -or $Name -cnotmatch '^[a-z0-9][a-z0-9_+-]{0
 if ($RemoteFilter -and (!(Test-Path -LiteralPath "$sdk\shell\features.txt" -PathType Leaf) -or
     (Get-Content -LiteralPath "$sdk\shell\features.txt") -cnotcontains 'nul-filter-v1')) {
     throw 'Upgrade the Windows SDK for signed NUL filters'
+}
+$v2=$LargeIO -or $PSBoundParameters.ContainsKey('FilterArgument')
+if ($v2) {
+    if (!$RemoteFilter) {throw 'FilterArgument and LargeIO require -RemoteFilter'}
+    if ((Get-Content -LiteralPath "$sdk\shell\features.txt") -cnotcontains 'nul-filter-v2') {
+        throw 'Upgrade the Windows SDK for filter arguments and larger files'
+    }
+    # One literal per token. Only whole-token file placeholders vary.
+    $seen=@{}
+    foreach ($argToken in $FilterArgument) {
+        if ($argToken -cin @('{input}','{output}')) {
+            if ($seen[$argToken]) {throw 'Duplicate filter file placeholder'}
+            $seen[$argToken]=$true
+        } elseif ($argToken -cnotmatch '^(?:--?|/)?[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62}(?:[=:][a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62})?\z') {
+            throw 'Invalid filter argument. Use fixed option tokens, {input} or {output}.'
+        }
+    }
 }
 if (!$DirectNul -and !$StreamOption -and !$NativeNul -and !$StreamEnvironment) {
     throw 'Specify -NativeNul, -StreamEnvironment, -StreamOption or -DirectNul'
@@ -85,7 +104,12 @@ try {
         [IO.File]::WriteAllText((Join-Path $dir 'stream.txt'),$mode,[Text.Encoding]::ASCII)
     }
     if ($RemoteFilter) {
-        [IO.File]::WriteAllText((Join-Path $dir 'filter.sha256'),$Sha256.ToLowerInvariant(),[Text.Encoding]::ASCII)
+        $pin=$Sha256.ToLowerInvariant()
+        if ($v2) {
+            $pin="v2:$pin"
+            [IO.File]::WriteAllText((Join-Path $dir 'filter.args'),($FilterArgument -join [char]10),[Text.Encoding]::ASCII)
+        }
+        [IO.File]::WriteAllText((Join-Path $dir 'filter.sha256'),$pin,[Text.Encoding]::ASCII)
     }
     [IO.File]::Copy($launcher,(Join-Path $tools $exe),$false)
 } finally {

@@ -25,6 +25,23 @@ try {
 $sort="$env:SystemRoot\System32\sort.exe"
 $sortPin=(Get-FileHash -LiteralPath $sort).Hash
 ./scripts/windows-tool.ps1 -Name signed-sort -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter
+foreach ($invalid in @('@list','/c & command','--output=..\escape','{unknown}','|')) {
+    try {
+        ./scripts/windows-tool.ps1 -Name bad-args -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @($invalid)
+        throw 'Accepted an unsafe filter template'
+    } catch {
+        if ($_.Exception.Message -notlike 'Invalid filter argument*') { throw }
+    }
+}
+try {
+    ./scripts/windows-tool.ps1 -Name bad-args -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('{input}','{input}')
+    throw 'Accepted duplicate input placeholders'
+} catch {
+    if ($_.Exception.Message -ne 'Duplicate filter file placeholder') {throw}
+}
+./scripts/windows-tool.ps1 -Name signed-files -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('/R','{input}','/O','{output}')
+./scripts/windows-tool.ps1 -Name signed-reverse -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('/R')
+./scripts/windows-tool.ps1 -Name signed-large -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -LargeIO
 if ((Get-FileHash -LiteralPath "$sdk\tools\programs\signed-sort.exe\signed-sort.exe").Hash -ne $sortPin) {
     throw 'Registered filter changed'
 }

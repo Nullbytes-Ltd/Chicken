@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -150,5 +151,62 @@ func TestFilterPayload(t *testing.T) {
 		if bad.Validate(false) == nil || bad.Validate(true) == nil {
 			t.Fatal("invalid filter accepted")
 		}
+	}
+}
+
+func TestFilterStreamNegotiation(t *testing.T) {
+	const mib = 1 << 20
+	kind := "nul-filter-v2:vendor:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name                   string
+		worker, local, bytes   int
+		wrongTemplate, allowed bool
+	}{
+		{"worker cap", 16, 32, 17, false, false},
+		{"client cap", 32, 16, 17, false, false},
+		{"missing budget", 0, 16, 9, false, false},
+		{"wrong template", 32, 32, 9, true, false},
+		{"smaller worker", 16, 32, 9, false, true},
+		{"smaller client", 32, 16, 9, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offer, _ := filterFixture()
+			offer.MaxFilter = tc.worker * mib
+			offer.Operations = []string{kind}
+			if tc.wrongTemplate {
+				offer.Operations = []string{kind[:len(kind)-1] + "c"}
+			}
+			client, worker := pool.Default, pool.Default
+			client.Memory = tc.local * 16
+			worker.Memory = max(256, tc.worker*16)
+			var uploads atomic.Int32
+			handler := handler(offer, worker, func(_ context.Context, j job.Job) job.Result {
+				if j.Kind != kind || j.OutputLimit() != min(tc.worker, tc.local)*mib || j.Size() != tc.bytes*mib || j.CopySource(io.Discard) != nil {
+					t.Error("invalid filter request or slot limit")
+				}
+				return job.Result{Credits: 42, Data: bytes.Repeat([]byte{7}, tc.bytes*mib)}
+			})
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					uploads.Add(1)
+				}
+				r.TLS.VerifiedChains = [][]*x509.Certificate{{{}}}
+				handler.ServeHTTP(w, r)
+			}))
+			defer s.Close()
+			src := bytes.NewReader(make([]byte, tc.bytes*mib))
+			j, err := job.StreamFilter(kind, src.Len(), job.MaxFilter, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := dispatch(s.Client(), s.URL, offer.Image, client, kind)(context.Background(), j)
+			if !tc.allowed {
+				if result.Error == "" || uploads.Load() != 0 || src.Len() != tc.bytes*mib {
+					t.Fatal("payload sent before approval")
+				}
+			} else if result.Error != "" || uploads.Load() != 1 || result.Credits != 42 || len(result.Data) != tc.bytes*mib || result.Data[len(result.Data)-1] != 7 {
+				t.Fatal("binary result failed", result.Error)
+			}
+		})
 	}
 }

@@ -11,18 +11,21 @@ import (
 	"net/http"
 )
 
-// The legacy JSON envelope and all its limits stay unchanged. Only a
-// preprocessed Clang unit can use this fixed-length, uncompressed format.
+// The legacy JSON envelope and all its limits stay unchanged. Preprocessed
+// units and pinned v2 filters have distinct fixed-length binary media types.
 // Each hop validates the small header before forwarding any source bytes.
 const (
 	MaxPreprocessed = 32 << 20
+	MaxFilter       = 32 << 20
+	FilterType      = "application/vnd.chicken.filter-v2"
 	maxHeader       = 24 << 10
 	StreamType      = "application/vnd.chicken.preprocessed-v1"
 )
 
 type unitStream struct {
-	r    io.Reader
-	size int
+	r      io.Reader
+	size   int
+	output int
 }
 
 // CompileRequest builds a single-use request for either the private relay
@@ -38,6 +41,9 @@ func CompileRequest(ctx context.Context, url string, req Request) (*http.Request
 			return nil, err
 		}
 		contentType = StreamType
+		if FilterV2(req.Job.Kind) {
+			contentType = FilterType
+		}
 	} else {
 		var v any = req
 		if req.Offer == "" && req.Image == "" {
@@ -59,16 +65,39 @@ func CompileRequest(ctx context.Context, url string, req Request) (*http.Request
 }
 
 type streamHeader struct {
-	Kind  string   `json:"kind"`
-	Flags []string `json:"flags,omitempty"`
-	Size  int      `json:"size"`
-	Offer string   `json:"offer,omitempty"`
-	Image string   `json:"image,omitempty"`
+	Kind   string   `json:"kind"`
+	Flags  []string `json:"flags,omitempty"`
+	Size   int      `json:"size"`
+	Output int      `json:"max_output,omitempty"`
+	Offer  string   `json:"offer,omitempty"`
+	Image  string   `json:"image,omitempty"`
 }
 
 func (j Job) Streamed() bool { return j.stream != nil }
 
+func StreamFilter(kind string, size, output int, src io.Reader) (Job, error) {
+	if !FilterV2(kind) {
+		return Job{}, errors.New("expected a v2 filter")
+	}
+	j := Job{Kind: kind, stream: &unitStream{r: src, size: size, output: output}}
+	if err := j.Validate(false); err != nil {
+		return Job{}, err
+	}
+	return j, nil
+}
+
+// LimitFilter preserves the single-use source and only narrows the budget.
+func (j Job) LimitFilter(limit int) (Job, error) {
+	if !FilterV2(j.Kind) || j.Validate(false) != nil || j.Size() > limit {
+		return Job{}, errors.New("filter input exceeds slot budget")
+	}
+	return StreamFilter(j.Kind, j.Size(), min(limit, j.OutputLimit()), j.stream.r)
+}
+
 func StreamUnit(kind string, flags []string, size int, src io.Reader) (Job, error) {
+	if kind != PreC && kind != PreCPP {
+		return Job{}, errors.New("expected a preprocessed compiler unit")
+	}
 	name := "unit.i"
 	if kind == PreCPP {
 		name = "unit.ii"
@@ -87,7 +116,7 @@ func Frame(req Request) (io.Reader, int64, error) {
 	if !j.Streamed() || j.Validate(false) != nil {
 		return nil, 0, errors.New("invalid streamed unit")
 	}
-	h, err := json.Marshal(streamHeader{Kind: j.Kind, Flags: j.Flags, Size: j.Size(), Image: req.Image, Offer: req.Offer})
+	h, err := json.Marshal(streamHeader{Kind: j.Kind, Flags: j.Flags, Size: j.Size(), Output: j.stream.output, Image: req.Image, Offer: req.Offer})
 	if err != nil || len(h) > maxHeader {
 		return nil, 0, errors.New("invalid stream metadata")
 	}
@@ -98,10 +127,10 @@ func Frame(req Request) (io.Reader, int64, error) {
 }
 
 // HTTP requires a known length. Only the worker's stdin uses -1 and
-// verifies EOF immediately after the source before starting Clang.
+// verifies EOF immediately after the data before starting the tool.
 func ReadFrame(r io.Reader, total int64) (Request, error) {
-	invalid := errors.New("invalid preprocessed frame")
-	if total != -1 && (total <= MaxInput || total > MaxPreprocessed+maxHeader+4) {
+	invalid := errors.New("invalid stream frame")
+	if total != -1 && (total <= 4 || total > max(MaxFilter, MaxPreprocessed)+maxHeader+4) {
 		return Request{}, invalid
 	}
 	var prefix [4]byte
@@ -115,10 +144,18 @@ func ReadFrame(r io.Reader, total int64) (Request, error) {
 	header := make([]byte, n)
 	var h streamHeader
 	if _, err := io.ReadFull(r, header); err != nil || bytes.Count(header, []byte(",")) > 70 || Decode(header, &h) != nil ||
-		h.Size <= MaxInput || h.Size > MaxPreprocessed || total != -1 && total != int64(4+len(header)+h.Size) {
+		h.Size <= 0 || h.Size > max(MaxPreprocessed, MaxFilter) || total != -1 && total != int64(4+len(header)+h.Size) {
 		return Request{}, invalid
 	}
-	j, err := StreamUnit(h.Kind, h.Flags, h.Size, r)
+	var j Job
+	var err error
+	if FilterV2(h.Kind) && len(h.Flags) == 0 {
+		j, err = StreamFilter(h.Kind, h.Size, h.Output, r)
+	} else if h.Output == 0 {
+		j, err = StreamUnit(h.Kind, h.Flags, h.Size, r)
+	} else {
+		return Request{}, invalid
+	}
 	if err != nil {
 		return Request{}, err
 	}
@@ -158,8 +195,8 @@ func ReadWorkerInput(src io.Reader) (Job, error) {
 	return j, err
 }
 
-// CopySource runs inside the existing compile sandbox. A short transfer
-// or unexpected trailing bytes fail the unit before compiler execution.
+// CopySource runs inside the sandbox. A short transfer or unexpected
+// trailing bytes fail the job before the tool executes.
 func (j Job) CopySource(dst io.Writer) error {
 	if !j.Streamed() {
 		return errors.New("missing streamed input")
@@ -169,7 +206,7 @@ func (j Job) CopySource(dst io.Writer) error {
 	}
 	var extra [1]byte
 	if n, err := io.ReadFull(j.stream.r, extra[:]); n != 0 || err != io.EOF {
-		return errors.New("unexpected data after preprocessed input")
+		return errors.New("unexpected data after streamed input")
 	}
 	return nil
 }

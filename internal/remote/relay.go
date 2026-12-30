@@ -84,12 +84,24 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 // Keep this endpoint separate from the compiler scheduler, including its
 // local fallback. Only the host's route table can select a peer.
 func filterHandler(filters map[string]Runner) http.Handler {
+	// Bound simultaneous large result buffers across all aliases in this project.
+	slot := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req, status := readCompileRequest(r, true)
 		_, _, ok := job.NULFilter(req.Job.Kind)
 		run := filters[req.Job.Kind]
 		if status != 0 || !ok || run == nil {
 			http.Error(w, "unapproved NUL filter", http.StatusBadRequest)
+			return
+		}
+		if job.FilterV2(req.Job.Kind) {
+			select {
+			case slot <- struct{}{}:
+				defer func() { <-slot }()
+			case <-r.Context().Done():
+				return
+			}
+			job.WriteFilterResult(w, run(r.Context(), req.Job), req.Job.OutputLimit())
 			return
 		}
 		_ = json.NewEncoder(w).Encode(run(r.Context(), req.Job))

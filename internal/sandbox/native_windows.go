@@ -155,6 +155,9 @@ func (b *windowsBackend) ConfigureFilter(name string, agent bool) (string, error
 	f.Close()
 	if agent {
 		candidate := b.offer
+		if job.FilterV2(kind) {
+			candidate.MaxFilter = b.policy.FilterLimit()
+		}
 		candidate.Operations = append(candidate.Operations, kind)
 		if err := candidate.Check(candidate.Image, kind); err != nil {
 			return "", err
@@ -357,7 +360,7 @@ func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, 
 			for kind := range svc.Filters {
 				kinds = append(kinds, kind)
 			}
-			env = append(env, "CHICKEN_NUL_FILTERS="+strings.Join(kinds, ","))
+			env = append(env, "CHICKEN_NUL_FILTERS="+strings.Join(kinds, ","), fmt.Sprintf("CHICKEN_FILTER_LIMIT=%d", b.policy.FilterLimit()))
 		}
 		if svc.Relay != nil {
 			env = append(env, "CHICKEN_DISTRIBUTE=1")

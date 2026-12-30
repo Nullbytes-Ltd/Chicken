@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -59,7 +61,7 @@ func TestWindowsAgentAndInitiator(t *testing.T) {
 	agent := append([]string{"agent", "-listen", addr}, tls...)
 	filter := os.Getenv("CHICKEN_TEST_FILTER_CLI") == "1"
 	if filter {
-		agent = append(agent, "-allow-nul-filter", "signed-sort")
+		agent = append(agent, "-allow-nul-filter", "signed-sort", "-allow-nul-filter", "signed-files")
 	}
 	go func() { done <- run(ctx, agent) }()
 	for {
@@ -101,15 +103,25 @@ func TestWindowsAgentAndInitiator(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	rows := strings.Repeat(strings.Repeat("a", 1022)+"\r\n", 9215)
+	last := strings.Repeat("z", 1022) + "\r\n"
+	expected := fmt.Sprintf("%x", sha256.Sum256([]byte(last+rows)))
 	for name, data := range map[string]string{
-		"input":  "z\r\na\r\n",
-		"main.c": "int main(void){return 0;}",
+		"input":       "z\r\na\r\n",
+		"large input": rows + last,
+		"main.c":      "int main(void){return 0;}",
 		"CMakeLists.txt": `cmake_minimum_required(VERSION 3.24)
 project(filter LANGUAGES C)
 execute_process(COMMAND signed-sort INPUT_FILE input OUTPUT_VARIABLE out
                 OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
 if(NOT status STREQUAL "0" OR NOT out STREQUAL "a\nz")
   message(FATAL_ERROR "filter output mismatch")
+endif()
+execute_process(COMMAND signed-files /R "large input" /O "large output" COMMAND_ERROR_IS_FATAL ANY)
+file(SIZE "large output" length)
+file(SHA256 "large output" digest)
+if(NOT length EQUAL 9437184 OR NOT digest STREQUAL EXPECTED)
+  message(FATAL_ERROR "large signed filter output mismatch")
 endif()
 add_executable(filtered main.c)
 `,
@@ -119,7 +131,7 @@ add_executable(filtered main.c)
 		}
 	}
 	target := filepath.Join(tmp, "filtered.exe")
-	args = append([]string{"cmake", "-offline", "-nul-filter", "signed-sort=https://" + addr, "-o", target}, tls...)
+	args = append([]string{"cmake", "-offline", "-D", "EXPECTED=" + expected, "-nul-filter", "signed-sort=https://" + addr, "-nul-filter", "signed-files=https://" + addr, "-o", target}, tls...)
 	if err := run(ctx, append(args, root)); err != nil {
 		t.Fatal(err)
 	}

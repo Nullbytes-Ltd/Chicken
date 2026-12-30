@@ -41,7 +41,7 @@ Run PowerShell as a standard user from the checkout with Go, Git and Windows tar
 
 Existing installations need the [updated Windows SDK](docs/windows.md#install) on the initiator and its workers. Strict mode supports Cargo and CMake even when the sandbox cannot open `NUL`.
 
-For a signed tool that opens `NUL` internally, you can [route an approved stdin filter](docs/windows.md#remote-signed-filters) to one Windows agent with native device access. Cargo build scripts, CMake configuration and linking stay local.
+For a signed tool that opens `NUL` internally, you can [route an approved filter](docs/windows.md#remote-signed-filters) to one Windows agent with native device access. [Fixed arguments and file transfers](docs/windows.md#fixed-arguments-and-larger-files) support up to 32 MiB each way, subject to both hosts' slot limits. Cargo build scripts, CMake configuration and linking stay local.
 
 ### Linux
 

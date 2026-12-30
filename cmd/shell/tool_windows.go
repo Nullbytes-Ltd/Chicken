@@ -84,6 +84,10 @@ func runTool(self string) error {
 	name := filepath.Base(self)
 	for _, kind := range strings.Split(os.Getenv("CHICKEN_NUL_FILTERS"), ",") {
 		if alias, _, ok := job.NULFilter(kind); ok && strings.EqualFold(name, alias+".exe") {
+			if job.FilterV2(kind) {
+				dir := filepath.Join(filepath.Dir(self), "programs", name)
+				return runFileFilter(dir, alias, kind, os.Args[1:])
+			}
 			if len(os.Args) != 1 {
 				return errors.New("signed NUL filters accept only stdin, without arguments")
 			}
@@ -100,6 +104,10 @@ func runTool(self string) error {
 		}
 	}
 	dir := filepath.Join(filepath.Dir(self), "programs", name)
+	// A templated alias can never fall through to unrestricted local argv.
+	if _, err := os.Stat(filepath.Join(dir, "filter.args")); !os.IsNotExist(err) {
+		return errors.New("this signed filter requires an explicit -nul-filter route")
+	}
 	data, err := os.ReadFile(filepath.Join(dir, "paths.txt"))
 	if err != nil {
 		return err
