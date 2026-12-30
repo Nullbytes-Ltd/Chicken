@@ -34,6 +34,13 @@ foreach ($name in 'runtime-native','runtime-private') {
 # The signed CMake from the pinned SDK keeps its embedded signature.
 $cmake="$sdk\bin\cmake.exe"
 $cmakePin=(Get-FileHash -LiteralPath $cmake).Hash
+try {
+    ./scripts/windows-tool.ps1 -Name signed-reject -Path $cmake -Sha256 $cmakePin -DirectNul
+    throw 'Accepted direct packaging of a signed tool'
+} catch {
+    if ($_.Exception.Message -notlike 'DirectNul only supports unsigned tools*') {throw}
+}
+if (Test-Path -LiteralPath "$sdk\tools\programs\signed-reject.exe") {throw 'Partial signed tool registration'}
 ./scripts/windows-tool.ps1 -Name signed-cmake -Path $cmake -Sha256 $cmakePin -NativeNul
 $copy="$sdk\tools\programs\signed-cmake.exe\signed-cmake.exe"
 if ((Get-FileHash -LiteralPath $copy).Hash -ne $cmakePin -or

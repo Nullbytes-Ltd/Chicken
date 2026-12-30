@@ -50,6 +50,11 @@ func TestWindowsProjectCapabilities(t *testing.T) {
 	if b.offer.CheckNativeNUL() == nil {
 		t.Fatal("accepted private streams as device access")
 	}
+	project := job.Job{Kind: job.CMake, Project: &job.Options{Jobs: 1, RequireNativeNUL: true},
+		Files: []job.File{{Name: "CMakeLists.txt", Data: []byte("project(test)")}}}
+	if _, err := b.Execute(context.Background(), 0, project, Services{}); err == nil || !strings.Contains(err.Error(), "requires native Windows NUL") {
+		t.Fatalf("native project did not stop at preflight: %v", err)
+	}
 	if err := b.applyProbe("strict-v3 unknown cargo cmake"); err == nil {
 		t.Fatal("accepted invalid device mode")
 	}
@@ -242,6 +247,7 @@ add_executable(test main.c)
 `)},
 		{Name: "main.c", Data: []byte("int main(void){return 0;}")},
 	}}
+	j.Project.RequireNativeNUL = b.offer.WindowsNUL == "native"
 	data, err := b.Execute(context.Background(), 0, j, Services{Dependencies: http.NotFoundHandler()})
 	if err != nil || !bytes.HasPrefix(data, []byte("MZ")) {
 		t.Fatalf("tool: %d bytes, %v", len(data), err)

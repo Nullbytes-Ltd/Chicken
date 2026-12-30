@@ -41,6 +41,38 @@ CMake uses Ninja, Clang and LLD. Cargo uses rustc and a Clang/LLD linker helper 
 
 When the host offers Cargo, [distributed `cc` builds](projects.md#native-code-in-cargo-build-scripts) use the SDK's `chicken-clang.exe` and `chicken-clang++.exe` launchers. Install the updated SDK on participating PCs. Workers need the matching compiler operations and can contribute even when their own LPAC probe disables local projects.
 
+## Native NUL and signed tools
+
+Run `chicken capabilities` on the initiating machine and check `windows_nul`. Chicken probes the actual device inside a disposable Strict LPAC job, checks read, write and EOF behavior, and exercises redirects through the absolute Windows system shell. It repeats these checks under each project's own token before reading the project. Build scripts see the result as `CHICKEN_WINDOWS_NUL`.
+
+| Result | What runs inside the job |
+| --- | --- |
+| `native` | Windows grants the device to this token. The system command processor runs original batch files. Signed binaries, dynamically resolved Win32 calls and programs invoking System32 directly can open `NUL` themselves. |
+| `private` | Use the private streams and targeted adapters below. Native-only registrations stop before the tool launches. |
+| Missing field | The SDK has no verified native result. Upgrade the SDK and CLI together. |
+
+Use `-require-native-nul` for a project that cannot accept a substitute. Chicken checks the initiator before snapshotting sources, opening the dependency cache or charging the project. A remote compile lane cannot supply this capability for the initiator. The flag also works with `build` when it detects a project.
+
+```powershell
+./bin/chicken.exe capabilities
+./bin/chicken.exe cargo -require-native-nul -o demo.exe examples/cargo
+./bin/chicken.exe cmake -require-native-nul -target demo -o example.exe examples/cmake
+```
+
+For an approved standalone program with hard-coded device opens, stop Chicken and register the original file with a trusted SHA-256 pin. `-NativeNul` keeps the executable byte-for-byte intact. The launcher checks device availability again and supplies no argument substitutions. The program can resolve its file APIs at runtime.
+
+```powershell
+./scripts/windows-tool.ps1 -Name vendor-native -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -NativeNul
+```
+
+If the vendor documents an environment setting for the null stream path, `-StreamEnvironment` works on either host type. Substitute the actual variable name. Chicken supplies the private pipe only to the launched tool and its children, preserving an explicit setting. This option also preserves executable signatures and can be combined with `-StreamOption`. Use the same registration on participating installations for matching SDK images.
+
+```powershell
+./scripts/windows-tool.ps1 -Name vendor-configured -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -StreamEnvironment VENDOR_NULL_DEVICE
+```
+
+On a `private` host, Windows [checks resource access against the LPAC token](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer). A program with an unconditional device open and no configurable alternative needs a `native` initiator or a compatible vendor build. Chicken does not change device ACLs, intercept running programs, modify signed binaries or retry outside LPAC. Registration verifies the supplied hash. Check publisher trust separately.
+
 ## Child streams when Windows denies NUL
 
 The worker and launchers pass explicit standard handles. Some tools also open `NUL` themselves when they start a child. Chicken handles those requests inside the job.
@@ -49,15 +81,15 @@ The worker and launchers pass explicit standard handles. Some tools also open `N
 - The installer keeps the original Cargo executable and builds a separate `chicken-cargo.exe`. The [packager](../windows/cargo/main.go) requires an exact SHA-256 match for the unsigned Windows GNU Cargo binary. It binds one import descriptor in the copy to the SDK's `chick-io.dll`. Cargo upgrades require reviewing this binding and rerunning the native tests.
 - The linker supplies the [stream adapter](../windows/stdio.c) to Cargo build scripts, including those from dependencies. It covers `Stdio::null()` and direct synchronous opens through Rust `File`, `OpenOptions` and linked Win32 `CreateFileA` and `CreateFileW`. The adapter matches complete, case-insensitive device names (`NUL`, `NUL:`, `\\.\NUL` and `\\?\NUL`). Other paths go to Windows.
 - Reads return EOF, writes and appends discard data, and a single handle can do both. The first open creates one AppContainer-local duplex pipe per process. Two threads drain output and supply empty messages, waiting for each read before offering the next. Repeated opens duplicate handles with their requested direction and inheritance. The Job Object covers these resources. Finished applications do not need the adapter.
-- Project jobs select the SDK's [command processor](../cmd/shell/main_windows.go) through their private `ComSpec` and `PATH`. It handles simple `/C` commands ending in literal redirects such as `<NUL`, `>NUL`, `2>>NUL` and `>NUL 2>&1`. The Windows command interpreter runs inside the same sandbox with the corresponding streams connected to private pipes.
+- On `private` hosts, project jobs select the SDK's [command processor](../cmd/shell/main_windows.go) through their private `ComSpec` and `PATH`. It handles simple `/C` commands ending in literal redirects such as `<NUL`, `>NUL`, `2>>NUL` and `>NUL 2>&1`. The Windows command interpreter runs inside the same sandbox with the corresponding streams connected to private pipes.
 
-Rust searches the build script's directory before the parent's `PATH`. For bare `cmd` launches, the worker copies the command processor once into Cargo's disposable workspace. The linker creates a `cmd.exe` hard link beside each build script in the pinned Cargo output layout. It never replaces existing files or links to the SDK itself. These files disappear with the job. The checkout, system shell and user environment stay unchanged.
+On a `private` host, Rust searches the build script's directory before the parent's `PATH`. For bare `cmd` launches, the worker copies the command processor once into Cargo's disposable workspace. The linker creates a `cmd.exe` hard link beside each build script in the pinned Cargo output layout. It never replaces existing files or links to the SDK itself. These files disappear with the job. The checkout, system shell and user environment stay unchanged.
 
 Cargo checks canonical paths when unpacking crates. If Windows denies a DOS path query on an open handle, the adapter asks the kernel for its normalized name, requires it to be inside the job directory and checks the volume and file ID against a second handle. A failed check stops extraction. Build scripts receive only the stream adapter.
 
 ### Batch files and compound commands
 
-The worker adapts literal redirects in staged `.cmd` and `.bat` files. The project shell handles compound `/C` commands the same way. Windows `cmd.exe` runs the result, including groups, `if`, `for`, nested `call`, pipelines and exit codes. For example, this works in a project batch file without changes.
+On a `private` host, the worker adapts literal redirects in staged `.cmd` and `.bat` files. The project shell handles compound `/C` commands the same way. Windows `cmd.exe` runs the result, including groups, `if`, `for`, nested `call`, pipelines and exit codes. For example, this works in a project batch file without changes.
 
 ```bat
 @echo off
@@ -80,9 +112,24 @@ execute_process(COMMAND "$ENV{ComSpec}" /d /c probe.cmd
                 WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" COMMAND_ERROR_IS_FATAL ANY)
 ```
 
-At each `/C` invocation the [project shell](../cmd/shell/generated_windows.go) reads literal script paths inside the disposable job directory. This includes `call`, quoted names and nested calls such as `call "%~dp0helper.bat"`. It creates private sibling copies only where adaptation is needed, runs Windows `cmd.exe` under the same token and removes those copies on return. The generator's files stay unchanged. Arguments, exit codes and `%~dp0` are preserved. A script inspecting its own filename through `%0` or `%~f0` can see the temporary name.
+In `private` mode, at each `/C` invocation the [project shell](../cmd/shell/generated_windows.go) reads literal script paths inside the disposable job directory. This includes `call`, quoted names and nested calls such as `call "%~dp0helper.bat"`. It creates private sibling copies only where adaptation is needed, runs Windows `cmd.exe` under the same token and removes those copies on return. The generator's files stay unchanged. Arguments, exit codes and `%~dp0` are preserved. A script inspecting its own filename through `%0` or `%~f0` can see the temporary name.
 
 Each invocation can inspect 32 script paths, eight levels of nested calls and 128 directories within a 24 MiB budget. Use regular files with one link. Reparse points are rejected. Only files present when the shell starts can be adapted. For a script generated later within the same invocation, launch a fresh project shell from the build tool. For a dynamically constructed redirect, a path resolved by the shell at runtime or a direct invocation of System32's shell, use `>"%CHICKEN_NUL%"` or `<"%CHICKEN_NUL%"` explicitly.
+
+#### Scripts launched directly by System32
+
+On a `native` host a generator can hand the original file to System32. On a `private` host, a generator that must invoke the system interpreter directly can run `CHICKEN_PREPARE_BATCH` after closing the file. The helper accepts one literal workspace path. It prints a prepared sibling path, or the input path when no adaptation is needed, without executing the script. Its private copies live until the job ends. Use the returned path with the original interpreter.
+
+```cmake
+execute_process(COMMAND "$ENV{CHICKEN_PREPARE_BATCH}" "${CMAKE_BINARY_DIR}/probe.cmd"
+                OUTPUT_VARIABLE prepared OUTPUT_STRIP_TRAILING_WHITESPACE
+                COMMAND_ERROR_IS_FATAL ANY)
+file(TO_NATIVE_PATH "$ENV{SystemRoot}/System32/cmd.exe" system_cmd)
+execute_process(COMMAND "${system_cmd}" /d /c call "${prepared}"
+                COMMAND_ERROR_IS_FATAL ANY)
+```
+
+The same workspace, size and nesting limits apply. A caller that bypasses both preparation and the project shell on a `private` host must use an explicit stream path or move the initiating build to a `native` host.
 
 ### Precompiled project tools
 
@@ -106,7 +153,7 @@ For an approved standalone tool that opens the device directly, use `-DirectNul`
 
 The [installer](../windows/toolstdio/main.go) keeps the original bytes as `original.bin`, rechecks the pin and prepares a separate SDK copy. The copy binds supported direct `KERNEL32.dll` file opens to the SDK's fixed `ck-stdio.dll`. The provider handles synchronous `CreateFileA` and `CreateFileW` calls to exact NUL names. Other imports use the original Windows functions. The export list comes from the pinned LLVM-MinGW SDK. One connection per process serves repeated opens through the existing project pipe. No running process, installed vendor file, machine setting or system DLL is changed.
 
-Use unsigned native x64 console or GUI tools up to 256 MiB with ordinary, named direct imports. The packager rejects embedded signatures, forced integrity, DLLs, managed code, bound or delayed imports and unsupported import layouts. Calls resolved at runtime, native NT calls and opens made inside another library such as a dynamically linked C runtime do not go through this adapter. For signed tools or other unsupported programs use a configurable stream option or a compatible vendor build. You can combine `-DirectNul` and `-StreamOption`.
+Use unsigned native x64 console or GUI tools up to 256 MiB with ordinary, named direct imports. The packager rejects embedded signatures, forced integrity, DLLs, managed code, bound or delayed imports and unsupported import layouts. Calls resolved at runtime, native NT calls and opens made inside another library such as a dynamically linked C runtime do not go through this adapter. For signed tools or other unsupported programs use the [native or configurable modes](#native-nul-and-signed-tools). You can combine `-DirectNul` and `-StreamOption`.
 
 Only project jobs add these launchers to the end of their private `PATH`. The launcher passes the program its original arguments with exact null values replaced only for the declared, case-sensitive options. A trailing `=` or `:` selects a joined value. Other options take a separate argument. Arguments after `--` are left alone. Calling the program by absolute path bypasses this launcher.
 
@@ -135,4 +182,4 @@ $env:CHICKEN_TEST_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 
-The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, generated and nested batch scripts, both precompiled tool modes, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
+The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, generated and nested batch scripts, signed tools, runtime-resolved opens, system-shell redirects, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.

@@ -68,9 +68,10 @@ func toolEnvironment(dir, pipe string) ([]string, error) {
 	if !ok || !streamVariable.MatchString(key) || !winbatch.ValidPipe(pipe) {
 		return nil, errors.New("invalid project stream setting")
 	}
+	// Preserve explicit configuration.
 	if _, present := os.LookupEnv(key); present {
 		return nil, nil
-	} // Preserve explicit configuration.
+	}
 	return append(os.Environ(), key+"="+pipe), nil
 }
 

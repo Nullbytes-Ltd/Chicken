@@ -82,7 +82,7 @@ func systemRedirects() bool {
 	if err != nil {
 		return false
 	}
-	shell := exec.Command(filepath.Join(system, "cmd.exe"), "/d", "/c", "echo discard <NUL >NUL 2>&1 && echo ready")
+	shell := exec.Command(filepath.Join(system, "cmd.exe"), "/d", "/c", "type NUL >NUL && echo discard <NUL >>NUL 2>&1 && echo ready")
 	shell.Stdin = strings.NewReader("")
 	out, err := shell.CombinedOutput()
 	return err == nil && strings.TrimSpace(string(out)) == "ready"

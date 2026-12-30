@@ -1,11 +1,47 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
 
 const pipe = `\\.\pipe\LOCAL\ck-0123456789abcdef0123456789abcdef`
+
+func TestUnmodifiedToolSettings(t *testing.T) {
+	dir := t.TempDir()
+	set := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "stream.txt"), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if env, err := toolEnvironment(dir, pipe); env != nil || err != nil {
+		t.Fatalf("old SDK setting: %v", err)
+	}
+	set("native")
+	t.Setenv("CHICKEN_WINDOWS_NUL", "private")
+	if _, err := toolEnvironment(dir, pipe); err == nil {
+		t.Fatal("native-only tool accepted private streams")
+	}
+	set("env=VENDOR_TEST_NULL_PATH")
+	env, err := toolEnvironment(dir, pipe)
+	if err != nil || !slices.Contains(env, "VENDOR_TEST_NULL_PATH="+pipe) {
+		t.Fatalf("missing private stream: %v", err)
+	}
+	if _, err := toolEnvironment(dir, "C:\\bad"); err == nil {
+		t.Fatal("unvalidated pipe")
+	}
+	t.Setenv("VENDOR_TEST_NULL_PATH", "explicit")
+	if env, err := toolEnvironment(dir, pipe); env != nil || err != nil {
+		t.Fatalf("overwrote user setting: %v", err)
+	}
+	set("env=BAD=NAME")
+	if _, err := toolEnvironment(dir, pipe); err == nil {
+		t.Fatal("invalid environment variable")
+	}
+}
 
 func TestCompoundCommand(t *testing.T) {
 	t.Setenv("CHICKEN_SDK", "X:\\")

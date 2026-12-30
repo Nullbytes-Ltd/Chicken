@@ -80,3 +80,19 @@ func TestGeneratedBoundaries(t *testing.T) {
 		t.Fatal("unexpected staging")
 	}
 }
+
+func TestPrepareRejectsNonScripts(t *testing.T) {
+	c := testCopies(t)
+	outside := filepath.Join(filepath.Dir(c.root), "elsewhere.cmd")
+	if err := os.WriteFile(outside, []byte("echo x >NUL"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {outside}, {filepath.Join(c.root, "missing.cmd")}, {filepath.Join(c.root, "x.exe")}, {"a", "b"}} {
+		if c.prepare(args) == nil {
+			t.Fatalf("accepted %q", args)
+		}
+	}
+	if len(c.files) != 0 {
+		t.Fatal("unexpected output files")
+	}
+}
