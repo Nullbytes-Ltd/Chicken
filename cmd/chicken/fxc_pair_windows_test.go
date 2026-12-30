@@ -18,10 +18,14 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/winfilter"
 )
 
-// The worker owner starts a normal agent on a different Windows machine.
+// For manual tests the owner starts an agent on a different Windows machine.
 // Only absence of the opt-in variable skips this test. Never substitute the
 // loopback agent, simulated runner or a local tool when setup is incomplete.
 func TestWindowsSignedFXCTwoHosts(t *testing.T) {
+	if role, ci := os.LookupEnv("CHICKEN_FXC_CI_ROLE"); ci {
+		runFXCRunner(t, role)
+		return
+	}
 	peer, enabled := os.LookupEnv("CHICKEN_TEST_FXC_PEER")
 	if !enabled {
 		t.Skip("set CHICKEN_TEST_FXC_PEER for the two-machine test")
@@ -29,6 +33,13 @@ func TestWindowsSignedFXCTwoHosts(t *testing.T) {
 	if os.Getenv("CHICKEN_TEST_CLI") != "1" {
 		t.Fatal("set CHICKEN_TEST_CLI=1 with a disposable initialized profile")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+	runFXCInitiator(t, ctx, peer, nil)
+}
+
+func runFXCInitiator(t *testing.T, ctx context.Context, peer string, marker *[13]byte) {
+	t.Helper()
 	local, err := net.InterfaceAddrs()
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +47,6 @@ func TestWindowsSignedFXCTwoHosts(t *testing.T) {
 	if err := checkFXCPeer(peer, local); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-	defer cancel()
 	// Fail before dialing, even on a native machine with a working agent.
 	// The project independently checks actual device denial in its own LPAC.
 	cli := filepath.Join("..", "..", "bin", "chicken.exe")
@@ -64,13 +73,20 @@ func TestWindowsSignedFXCTwoHosts(t *testing.T) {
 		}
 		tls = append(tls, "-"+flag, path)
 	}
-	runFXCProject(t, ctx, "private", peer, tls)
+	if marker != nil {
+		wait, cancel := context.WithTimeout(ctx, 6*time.Minute)
+		defer cancel()
+		if err := waitFXCListener(wait, strings.TrimPrefix(peer, "https://")); err != nil {
+			t.Fatal("approved FXC worker unavailable", err)
+		}
+	}
+	runFXCProject(t, ctx, "private", peer, tls, marker)
 }
 
 // Match the exact executable and 2x2 argument pins from windows-fxc.ps1.
 // The production client requires the peer to offer this same operation
 // and SDK under Strict native-NUL LPAC before uploading any file data.
-func requireSignedFXC(t *testing.T) {
+func requireSignedFXC(t *testing.T) string {
 	t.Helper()
 	home, err := os.UserConfigDir()
 	if err != nil {
@@ -87,25 +103,34 @@ func requireSignedFXC(t *testing.T) {
 	if kind != expected {
 		t.Fatal("expected the signed-fxc registration from test/windows-fxc.ps1")
 	}
+	return kind
 }
 
 // A literal private address avoids DNS aliases or a second resolution
 // selecting this machine. The server certificate must cover that IP.
 func checkFXCPeer(peer string, local []net.Addr) error {
+	return checkFXCAddress(peer, local, false)
+}
+
+func checkFXCAddress(peer string, local []net.Addr, worker bool) error {
 	address, ok := strings.CutPrefix(peer, "https://")
 	ap, err := netip.ParseAddrPort(address)
 	if !ok || err != nil || ap.Port() == 0 || !ap.Addr().IsPrivate() || ap.Addr().Zone() != "" ||
 		ap.Addr().Is4In6() || len(local) == 0 {
-		return errors.New("use https://PRIVATE-IP:PORT on another machine")
+		return errors.New("use https://PRIVATE-IP:PORT for the FXC worker")
 	}
+	found := false
 	for _, addr := range local {
 		n, ok := addr.(*net.IPNet)
 		if !ok {
 			return errors.New("cannot establish local interface address")
 		}
 		if n.IP.Equal(net.IP(ap.Addr().AsSlice())) {
-			return errors.New("the FXC worker address belongs to the initiator")
+			found = true
 		}
+	}
+	if found != worker {
+		return errors.New("FXC address must be local to the worker and remote to the initiator")
 	}
 	return nil
 }
@@ -133,6 +158,11 @@ func checkFXCCharges(log, peer string) error {
 
 func TestWindowsFXCPeerSelection(t *testing.T) {
 	local := []net.Addr{&net.IPNet{IP: net.ParseIP("10.2.0.4")}, &net.IPNet{IP: net.ParseIP("fd00::4")}}
+	if checkFXCAddress("https://10.2.0.4:7443", local, true) != nil ||
+		checkFXCAddress("https://10.2.0.5:7443", local, true) == nil ||
+		checkFXCAddress("https://0.0.0.0:7443", local, true) == nil {
+		t.Fatal("worker must bind its own specific private address")
+	}
 	for _, peer := range []string{"https://10.2.0.5:7443", "https://[fd00::5]:7443"} {
 		if err := checkFXCPeer(peer, local); err != nil {
 			t.Fatal(peer, err)

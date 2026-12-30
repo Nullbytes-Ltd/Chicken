@@ -2,14 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
-	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -28,36 +23,8 @@ func startWindowsAgent(t *testing.T, filters ...string) (context.Context, string
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	t.Cleanup(cancel)
-	tmp := t.TempDir()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
-	cert, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := func(name, kind string, data []byte) string {
-		path := filepath.Join(tmp, name)
-		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: data}), 0600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	ca := write("test.pem", "CERTIFICATE", cert)
-	tls := []string{"-ca", ca, "-cert", ca, "-key", write("test.key", "EC PRIVATE KEY", raw)}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	addr, id := fxcLoopbackIdentity(t)
+	tls := []string{"-ca", id.CA, "-cert", id.Cert, "-key", id.Key}
 	done := make(chan error, 1)
 	agent := append([]string{"agent", "-listen", addr}, tls...)
 	for _, alias := range filters {
@@ -164,10 +131,10 @@ func TestWindowsSignedFXC(t *testing.T) {
 		t.Skip("requires staged FXC and an approved native-NUL loopback worker")
 	}
 	ctx, addr, tls := startWindowsAgent(t, "signed-fxc")
-	runFXCProject(t, ctx, "native", "https://"+addr, tls)
+	runFXCProject(t, ctx, "native", "https://"+addr, tls, nil)
 }
 
-func runFXCProject(t *testing.T, ctx context.Context, expectedNUL, peer string, tls []string) {
+func runFXCProject(t *testing.T, ctx context.Context, expectedNUL, peer string, tls []string, marker *[13]byte) {
 	t.Helper()
 	requireSignedFXC(t)
 	probe, err := os.ReadFile(filepath.Join("..", "..", "test", "windows-fxc-nul.cmake"))
@@ -177,7 +144,9 @@ func runFXCProject(t *testing.T, ctx context.Context, expectedNUL, peer string, 
 	// A stale bytecode file from a previous invocation must never pass.
 	var metadata [13]byte
 	metadata[1] = 0xff
-	if _, err := rand.Read(metadata[2:]); err != nil {
+	if marker != nil {
+		metadata = *marker
+	} else if _, err := rand.Read(metadata[2:]); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()

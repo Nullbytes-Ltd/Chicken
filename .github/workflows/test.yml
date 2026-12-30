@@ -86,6 +86,8 @@ jobs:
           cache: false
       - name: Static checks and race tests
         run: make test
+      - name: Simulate the FXC transport in two isolated Linux containers
+        run: bash test/docker-fxc.sh
       - name: Check rootless runtime
         run: |
           id

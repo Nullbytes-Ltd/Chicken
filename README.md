@@ -159,6 +159,8 @@ make smoke
 
 `make test` runs Go vet and race tests. `make smoke` requires Bash, OpenSSL, curl, an available loopback port 7443 and initiator access to crates.io and GitHub. It builds the image, launches a temporary authenticated agent and tests the examples and cache. The [CI workflow](.github/workflows/test.yml) exercises the signed macOS sandbox and Windows Job Objects. Its Linux job also checks rejection of an incorrectly applied CPU quota and inspects cross-compiled binaries without running them.
 
+The [Windows FXC pair workflow](docs/windows-fxc-ci.md) runs the signed two-file test on two approved Windows runners after manual review. For a local transport check with synthetic data, run `bash test/docker-fxc.sh` with Linux containers.
+
 ## License
 
 [MIT](LICENSE) © 2026 Nullbytes-Ltd.

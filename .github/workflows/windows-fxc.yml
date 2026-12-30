@@ -1,0 +1,63 @@
+name: Windows FXC pair
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: chicken-windows-fxc
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    if: github.repository == 'Nullbytes-Ltd/Chicken' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: chicken-windows-fxc
+    permissions:
+      actions: read
+    timeout-minutes: 3
+    steps:
+      # An absent environment can be auto-created without protection. Require
+      # an actual independent review before queuing either Windows runner.
+      - name: Require independent approval for this dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg actor "$GITHUB_ACTOR" 'any(.[];
+              (.state | ascii_downcase) == "approved" and
+              (.user.login | length) > 0 and (.user.login | ascii_downcase) != ($actor | ascii_downcase) and
+              any(.environments[]; .name == "chicken-windows-fxc"))' >/dev/null
+
+  pair:
+    needs: approve
+    if: github.run_attempt == 1 && github.repository == 'Nullbytes-Ltd/Chicken' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: true
+      matrix:
+        role: [worker, initiator]
+    runs-on:
+      group: chicken-windows-fxc
+      labels: [self-hosted, Windows, X64, "chicken-fxc-${{ matrix.role }}"]
+    timeout-minutes: 18
+    steps:
+      # No checkout, downloaded actions, tokens or secrets on either host.
+      - name: Run the owner-staged Windows test
+        env:
+          CHICKEN_FXC_CI_ROLE: ${{ matrix.role }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid revision' }
+          $root = Join-Path $env:APPDATA "chicken\fxc-ci\$env:GITHUB_SHA"
+          Set-Location -LiteralPath (Join-Path $root 'cmd\chicken')
+          $test = Join-Path $root 'bin\fxc-pair.test.exe'
+          $result = & $test -test.timeout=16m -test.v -test.run '^TestWindowsSignedFXCTwoHosts$' 2>&1
+          # Keep local paths, private endpoints and raw test output off public logs.
+          if ($LASTEXITCODE -ne 0 -or !($result -match '^--- PASS: TestWindowsSignedFXCTwoHosts ')) {
+            throw 'FXC pair failed or skipped. Check staging, host probes, pool, peer and mTLS.'
+          }
+          Write-Host "Verified signed FXC $env:CHICKEN_FXC_CI_ROLE for run $env:GITHUB_RUN_ID"
