@@ -294,3 +294,26 @@ go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 
 The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, generated and nested batch scripts, signed tools, runtime-resolved opens, system-shell redirects, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
+
+### Test a signed multi-file tool
+
+Use a disposable Windows SDK with Chicken stopped. The [test installer](../test/windows-fxc.ps1) downloads [Microsoft.Windows.SDK.CPP 10.0.26100.3916](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP/10.0.26100.3916) from NuGet during setup. To stage offline, supply the same package with `-Package C:\cache\microsoft.windows.sdk.cpp.10.0.26100.3916.nupkg`. It verifies the package and x64 FXC executable against separate SHA-256 pins and uses the normal Windows signing check and fixed argument registration.
+
+```powershell
+$env:CHICKEN_TEST_SDK = Join-Path $env:APPDATA 'chicken\toolchains\native'
+./test/windows-fxc.ps1
+go test -count=1 -v -run '^TestWindowsSignedFXCLimits$' ./internal/sandbox
+./bin/chicken.exe capabilities
+```
+
+On a `private` NUL host the worker test checks refusal. On a `native` host it checks both outputs and rejects the whole result when the combined allowance is one byte too small.
+
+For the full loopback test use a non-elevated account with `windows_nul` set to `native` by the probe. Set `slots` to 2 in the disposable pool's `host.json` before starting the agent. The local CMake job and the agent share the existing CPU, memory and credit limits. In the same PowerShell session, run
+
+```powershell
+$env:CHICKEN_TEST_CLI = '1'
+$env:CHICKEN_TEST_FILTER_CLI = '1'
+go test -timeout 14m -count=1 -v -run '^TestWindowsSignedFXC$' ./cmd/chicken
+```
+
+The test starts an authenticated loopback agent with only `signed-fxc` approved. An unapproved shader model must leave both destinations intact. One approved invocation takes HLSL source and binary metadata, then returns shader bytecode and a disassembly. CMake verifies the embedded metadata and shader constants before linking locally. The shader never runs. The worker stays offline under Strict LPAC throughout.

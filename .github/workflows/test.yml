@@ -47,7 +47,32 @@ jobs:
           ./scripts/windows.ps1
           $env:CHICKEN_TEST_SDK=Join-Path $env:APPDATA 'chicken\toolchains\native'
           ./test/windows-stream-tool.ps1
+          ./test/windows-fxc.ps1
           go test -count=1 -v -run TestWindows ./internal/sandbox
+          if ($LASTEXITCODE) { exit 1 }
+          # A hosted runner may be elevated or limited to private NUL.
+          # Keep the CLI account check and the native-NUL requirement intact.
+          $user=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            Write-Host 'Skipping FXC loopback because the CLI requires a non-elevated account'
+            return
+          }
+          ./bin/chicken.exe init
+          if ($LASTEXITCODE) { exit 1 }
+          $caps=./bin/chicken.exe capabilities | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit 1 }
+          if ($caps.windows_nul -eq 'private') {
+            Write-Host 'Skipping FXC loopback because LPAC denies native NUL'
+            return
+          }
+          # Split only the new test pool. Retain the default aggregate limits.
+          $config=Join-Path $env:APPDATA 'chicken\host.json'
+          $policy=Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+          $policy.slots=2
+          $policy | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding ascii
+          $env:CHICKEN_TEST_CLI='1'
+          $env:CHICKEN_TEST_FILTER_CLI='1'
+          go test -timeout 14m -count=1 -v -run '^TestWindowsSignedFXC$' ./cmd/chicken
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

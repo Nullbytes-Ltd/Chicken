@@ -14,6 +14,79 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
 )
 
+// Exercise the real signed worker independently of the two-slot CLI test.
+// Hosted Windows runners may deny native NUL even to a valid installation.
+func TestWindowsSignedFXCLimits(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" || os.Getenv("CHICKEN_TEST_FXC") != "1" {
+		t.Skip("requires staged signed FXC")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	kind, err := b.ConfigureFilter("signed-fxc", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, m := job.FilterCounts(kind); n != 2 || m != 2 {
+		t.Fatal("expected a 2x2 FXC registration", kind)
+	}
+	const source = "float4 main(): SV_Target { return float4(1,0,0,1); }"
+	const metadata = "private\x00data"
+	input := func(limit int) job.Job {
+		t.Helper()
+		wire, size, err := job.JoinFilterFiles([]io.Reader{strings.NewReader(source), strings.NewReader(metadata)},
+			[]int64{int64(len(source)), int64(len(metadata))}, b.policy.FilterLimit())
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := job.StreamFilter(kind, size, limit, wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	ctx := context.Background()
+	limit := b.policy.FilterLimit()
+	if _, err := b.Execute(ctx, 0, input(limit), Services{}); err == nil {
+		t.Fatal("FXC ran without worker approval")
+	}
+	_, err = b.ConfigureFilter("signed-fxc", true)
+	if b.offer.WindowsNUL == "private" {
+		if err == nil || b.offer.Check("test", kind) == nil {
+			t.Fatal("private worker accepted FXC")
+		}
+		// Check the worker's independent live-token refusal even if an
+		// earlier probe had advertised native NUL.
+		r, err := job.WorkerInput(input(limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.invoke(ctx, r, limit, Services{}, kind); err == nil || !strings.Contains(err.Error(), "offline LPAC with native NUL") {
+			t.Fatalf("FXC live token check: %v", err)
+		}
+		t.Log("verified private LPAC refused the signed 2x2 FXC operation at startup and execution")
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := b.Execute(ctx, 0, input(limit), Services{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := job.FilterOutputs(kind, data)
+	if err != nil || !bytes.HasPrefix(files[0], []byte("DXBC")) || !bytes.Contains(files[0], []byte(metadata)) ||
+		!bytes.Contains(files[1], []byte("ps_5_0")) {
+		t.Fatalf("unexpected FXC results (%d bytes): %v", len(data), err)
+	}
+	// Each result fits individually. Together with the file table they
+	// exceed this reduced allowance by one byte. Reject the entire set.
+	data, err = b.Execute(ctx, 0, input(len(data)-1), Services{})
+	if err == nil || !strings.Contains(err.Error(), "oversized signed filter file set") || len(data) != 0 {
+		t.Fatalf("expected aggregate FXC limit refusal, got %d bytes, %v", len(data), err)
+	}
+}
+
 // Exercise both project launchers in real LPAC jobs. The relay simulates
 // a pair-producing peer so this also runs on hosts denied native NUL.
 func TestWindowsProjectFileSets(t *testing.T) {
