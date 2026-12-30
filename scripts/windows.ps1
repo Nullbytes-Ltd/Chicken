@@ -95,6 +95,8 @@ foreach ($aliasName in 'chicken-rust-link','chicken-clang','chicken-clang++') {
 go build -trimpath -buildvcs=false -o "$sdk\shell\cmd.exe" ./cmd/shell
 if ($LASTEXITCODE) {throw 'Build failed for project shell'}
 Copy-Item -LiteralPath "$sdk\shell\cmd.exe" -Destination "$sdk\shell\chicken-prepare-batch.exe"
+# The tool installer must never copy a pre-filter launcher for a remote alias.
+[IO.File]::WriteAllText("$sdk\shell\features.txt",'nul-filter-v1',[Text.Encoding]::ASCII)
 # Build the fixed file I/O provider from trusted SDK inputs only. No
 # project or registered executable can supply linker options or exports.
 $symbols=& "$bin\llvm-nm.exe" --defined-only -j "$sdk\x86_64-w64-mingw32\lib\libkernel32.a"

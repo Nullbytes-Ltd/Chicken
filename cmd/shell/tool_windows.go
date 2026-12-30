@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/relay"
 	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 )
 
@@ -79,6 +82,23 @@ func toolEnvironment(dir, pipe string) ([]string, error) {
 // the read-only SDK. No PATH lookup or second shell parses the arguments.
 func runTool(self string) error {
 	name := filepath.Base(self)
+	for _, kind := range strings.Split(os.Getenv("CHICKEN_NUL_FILTERS"), ",") {
+		if alias, _, ok := job.NULFilter(kind); ok && strings.EqualFold(name, alias+".exe") {
+			if len(os.Args) != 1 {
+				return errors.New("signed NUL filters accept only stdin, without arguments")
+			}
+			data, err := job.Read(os.Stdin, job.MaxInput)
+			if err != nil {
+				return fmt.Errorf("read NUL filter input: %w", err)
+			}
+			out, err := relay.Compile(context.Background(), job.Job{Kind: kind, Input: job.File{Name: "stdin", Data: data}})
+			if err != nil {
+				return fmt.Errorf("remote filter %s: %w", name, err)
+			}
+			_, err = os.Stdout.Write(out)
+			return err
+		}
+	}
 	dir := filepath.Join(filepath.Dir(self), "programs", name)
 	data, err := os.ReadFile(filepath.Join(dir, "paths.txt"))
 	if err != nil {

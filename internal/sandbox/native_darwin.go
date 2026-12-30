@@ -167,7 +167,7 @@ func (b *macBackend) invoke(ctx context.Context, mode string, input io.Reader, l
 			_ = cmd.Wait()
 			return nil, fmt.Errorf("XPC project relay: %w: %s", e, diagnostics.buf.String())
 		}
-		defer remote.ServeRelay(ctx, l, count, svc.Relay, svc.Dependencies)()
+		defer remote.ServeRelay(ctx, l, count, svc.Relay, svc.Dependencies, nil)()
 	}
 	err = cmd.Wait()
 	if ctx.Err() != nil {

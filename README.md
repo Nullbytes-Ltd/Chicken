@@ -41,6 +41,8 @@ Run PowerShell as a standard user from the checkout with Go, Git and Windows tar
 
 Existing installations need the [updated Windows SDK](docs/windows.md#install) on the initiator and its workers. Strict mode supports Cargo and CMake even when the sandbox cannot open `NUL`.
 
+For a signed tool that opens `NUL` internally, you can [route an approved stdin filter](docs/windows.md#remote-signed-filters) to one Windows agent with native device access. Cargo build scripts, CMake configuration and linking stay local.
+
 ### Linux
 
 Use a non-root Linux account with Go 1.23 or newer, Make, and rootless Podman with delegated cgroup v2 CPU, memory and PID controllers. Use a currently supported Go release for deployment. **Upgrading?** Rebuild the CLI and images, distribute the same image to every worker for that target and restart the agents.

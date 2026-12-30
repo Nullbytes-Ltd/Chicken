@@ -51,6 +51,12 @@ func run() error {
 	if err = j.Validate(true); err != nil {
 		return err
 	}
+	if _, _, filter := job.NULFilter(j.Kind); filter || runtime.GOOS == "windows" && len(os.Args) > 1 {
+		if !filter || project || len(os.Args) != 3 || os.Args[1] != "--nul-filter" || os.Args[2] != j.Kind {
+			return fmt.Errorf("incorrect signed filter worker mode")
+		}
+		return runFilter(j)
+	}
 	if j.IsProject() {
 		return runProject(j)
 	}

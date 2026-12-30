@@ -8,6 +8,26 @@ $file=Join-Path $env:APPDATA 'stream-fixture.exe'
 & "$sdk\bin\clang.exe" -O2 -o $file test/windows-stream-tool.c
 if ($LASTEXITCODE) {throw 'Cannot build stream fixture'}
 $pin=(Get-FileHash -LiteralPath $file).Hash
+try {
+    ./scripts/windows-tool.ps1 -Name unsigned-filter -Path $file -Sha256 $pin -NativeNul -RemoteFilter
+    throw 'Accepted unsigned remote filter'
+} catch {
+    if ($_.Exception.Message -ne 'RemoteFilter requires a valid Windows signature') {throw}
+}
+$shell="$env:SystemRoot\System32\cmd.exe"
+try {
+    ./scripts/windows-tool.ps1 -Name bad-filter -Path $shell -Sha256 (Get-FileHash -LiteralPath $shell).Hash -NativeNul -RemoteFilter
+    throw 'Accepted a command interpreter as a remote filter'
+} catch {
+    if ($_.Exception.Message -ne 'Only standalone data filters can be registered for remote execution') {throw}
+}
+# Signed OS utility with a deterministic, argument-free stdin/stdout interface.
+$sort="$env:SystemRoot\System32\sort.exe"
+$sortPin=(Get-FileHash -LiteralPath $sort).Hash
+./scripts/windows-tool.ps1 -Name signed-sort -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter
+if ((Get-FileHash -LiteralPath "$sdk\tools\programs\signed-sort.exe\signed-sort.exe").Hash -ne $sortPin) {
+    throw 'Registered filter changed'
+}
 $opts=@('-i','--output=')
 try {
     ./scripts/windows-tool.ps1 -Name stream-fixture -Path $file -Sha256 ('0'*64) -StreamOption $opts

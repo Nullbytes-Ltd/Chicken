@@ -7,12 +7,20 @@ param(
     [ValidateCount(1,32)][string[]]$StreamOption,
     [switch]$DirectNul,
     [switch]$NativeNul,
+    [switch]$RemoteFilter,
     [ValidatePattern('^[a-zA-Z_][a-zA-Z0-9_]{0,62}\z')][string]$StreamEnvironment
 )
 $ErrorActionPreference='Stop'
 $sdk=Join-Path $env:APPDATA 'chicken\toolchains\native'
 $launcher=Join-Path $sdk 'shell\cmd.exe'
 if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install the Windows SDK first' }
+if ($RemoteFilter -and (!$NativeNul -or $Name -cnotmatch '^[a-z0-9][a-z0-9_+-]{0,62}\z')) {
+    throw 'RemoteFilter requires -NativeNul and a lowercase alias'
+}
+if ($RemoteFilter -and (!(Test-Path -LiteralPath "$sdk\shell\features.txt" -PathType Leaf) -or
+    (Get-Content -LiteralPath "$sdk\shell\features.txt") -cnotcontains 'nul-filter-v1')) {
+    throw 'Upgrade the Windows SDK for signed NUL filters'
+}
 if (!$DirectNul -and !$StreamOption -and !$NativeNul -and !$StreamEnvironment) {
     throw 'Specify -NativeNul, -StreamEnvironment, -StreamOption or -DirectNul'
 }
@@ -45,6 +53,16 @@ $source=[IO.File]::OpenRead($file.FullName)
 try {
     if ((Get-FileHash -InputStream $source -Algorithm SHA256).Hash -ne $Sha256) { throw 'Tool checksum mismatch' }
     $source.Position=0
+    # Signing trust is checked at installation. The agent and offline job
+    # independently rehash the exact approved bytes before use.
+    if ($RemoteFilter) {
+        if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'Valid') {
+            throw 'RemoteFilter requires a valid Windows signature'
+        }
+        if ($file.VersionInfo.OriginalFilename -match '^(cmd|powershell|pwsh|cscript|wscript|mshta|rundll32|regsvr32|msbuild|cmake|ninja|cargo|link|lld|lld-link|ld|rustc|clang|clang\+\+|python[0-9]*|node|bash|sh)(\.exe)?(\.mui)?$') {
+            throw 'Only standalone data filters can be registered for remote execution'
+        }
+    }
     # Inherit the SDK's read/execute ACL. Refuse existing installations.
     if ($DirectNul) {
         # Also exclude catalog-signed files, which can lack an embedded certificate.
@@ -65,6 +83,9 @@ try {
     if ($NativeNul -or $StreamEnvironment) {
         $mode=if ($NativeNul) {'native'} else {"env=$StreamEnvironment"}
         [IO.File]::WriteAllText((Join-Path $dir 'stream.txt'),$mode,[Text.Encoding]::ASCII)
+    }
+    if ($RemoteFilter) {
+        [IO.File]::WriteAllText((Join-Path $dir 'filter.sha256'),$Sha256.ToLowerInvariant(),[Text.Encoding]::ASCII)
     }
     [IO.File]::Copy($launcher,(Join-Path $tools $exe),$false)
 } finally {

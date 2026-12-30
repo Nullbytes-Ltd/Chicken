@@ -126,6 +126,22 @@ type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func TestFilterCannotSelectLocalLane(t *testing.T) {
+	j := job.Job{Kind: "nul-filter-v1:tool:" + strings.Repeat("a", 64),
+		Input: job.File{Name: "stdin", Data: []byte("input")}}
+	calls := 0
+	c := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "POST" || r.URL.String() != "http://chicken/filter" {
+			t.Fatal(r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})}
+	if _, err := compile(context.Background(), c, j); err == nil || calls != 1 {
+		t.Fatal("filter accepted a local fallback or retried")
+	}
+}
+
 func TestCompilerReplies(t *testing.T) {
 	unit := job.Job{Kind: job.PreC, Input: job.File{Name: "unit.i", Data: []byte("int i;")}}
 	for _, tc := range []struct {
@@ -194,7 +210,7 @@ func TestConcurrentNativeRequests(t *testing.T) {
 	}
 	var log bytes.Buffer
 	run, report := build.Dispatch([]build.Worker{lane("one"), lane("two")}, &log)
-	stop := remote.ServeRelay(ctx, l, 2, run, nil)
+	stop := remote.ServeRelay(ctx, l, 2, run, nil, nil)
 	defer stop()
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", l.Addr().String())

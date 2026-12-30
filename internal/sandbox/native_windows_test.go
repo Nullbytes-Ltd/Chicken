@@ -77,7 +77,7 @@ func TestWindowsIsolation(t *testing.T) {
 		t.Skip("requires staged worker")
 	}
 	b := windowsBackend{root: dir, policy: pool.Default}
-	data, err := b.invoke(context.Background(), nil, 0, Services{})
+	data, err := b.invoke(context.Background(), nil, 0, Services{}, "")
 	t.Logf("LPAC probe %q", data)
 	if err != nil || (string(data) != "strict-v3 native cargo cmake" && string(data) != "strict-v3 private cargo cmake") {
 		t.Fatalf("probe: %q, %v", data, err)
@@ -96,7 +96,7 @@ func TestWindowsIsolation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := b.invoke(ctx, nil, 0, Services{}); err == nil {
+	if _, err := b.invoke(ctx, nil, 0, Services{}, ""); err == nil {
 		t.Fatal("cancelled job ran")
 	}
 }

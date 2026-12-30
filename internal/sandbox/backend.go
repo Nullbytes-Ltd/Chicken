@@ -15,6 +15,7 @@ import (
 // Services are wired only on the initiating machine, never by a remote request.
 type Services struct {
 	Relay        remote.Runner
+	Filters      map[string]remote.Runner
 	Dependencies http.Handler
 }
 

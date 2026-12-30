@@ -9,7 +9,7 @@ import (
 
 type rateInfo struct{ Flags, Rate uint32 }
 
-func newJob(p pool.Policy) (windows.Handle, error) {
+func newJob(p pool.Policy, filter bool) (windows.Handle, error) {
 	if err := p.Validate(); err != nil {
 		return 0, err
 	}
@@ -27,6 +27,10 @@ func newJob(p pool.Policy) (windows.Handle, error) {
 	var lim windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	lim.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_JOB_MEMORY | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_PRIORITY_CLASS
 	lim.BasicLimitInformation.ActiveProcessLimit = 64
+	if filter {
+		// The guarded worker and exactly one standalone child.
+		lim.BasicLimitInformation.ActiveProcessLimit = 2
+	}
 	lim.BasicLimitInformation.PriorityClass = windows.IDLE_PRIORITY_CLASS
 	lim.JobMemoryLimit = uintptr(mem) << 20
 	h, err := windows.CreateJobObject(nil, nil)
@@ -54,7 +58,8 @@ func newJob(p pool.Policy) (windows.Handle, error) {
 		return 0, err
 	}
 	if actual.BasicLimitInformation.LimitFlags != lim.BasicLimitInformation.LimitFlags ||
-		actual.BasicLimitInformation.ActiveProcessLimit != 64 || actual.JobMemoryLimit != lim.JobMemoryLimit || cpuInfo != rate {
+		actual.BasicLimitInformation.ActiveProcessLimit != lim.BasicLimitInformation.ActiveProcessLimit ||
+		actual.JobMemoryLimit != lim.JobMemoryLimit || cpuInfo != rate {
 		return 0, fmt.Errorf("strict job limits were not applied")
 	}
 	success = true

@@ -154,21 +154,26 @@ func reportOversize(ctx context.Context) {
 	}
 }
 
-// Compile uses only the project's private IPC endpoint. A nil artifact with
-// no error means the scheduler explicitly selected a local lane. Never
+// Compile uses only the project's private IPC endpoints. A nil artifact with
+// no error selects a local compiler lane. Filters require a remote result. Never
 // silently retry an agent or transport failure in the initiating sandbox.
 func Compile(ctx context.Context, j job.Job) ([]byte, error) {
 	return compile(ctx, client, j)
 }
 
 func compile(ctx context.Context, c *http.Client, j job.Job) ([]byte, error) {
-	if !j.IsUnit() {
+	_, _, filter := job.NULFilter(j.Kind)
+	if !j.IsUnit() && !filter {
 		return nil, errors.New("expected a compiler unit")
 	}
 	if err := j.Validate(false); err != nil {
 		return nil, err
 	}
-	req, err := job.CompileRequest(ctx, "http://chicken/compile", job.Request{Job: j})
+	endpoint := "http://chicken/compile"
+	if filter {
+		endpoint = "http://chicken/filter"
+	}
+	req, err := job.CompileRequest(ctx, endpoint, job.Request{Job: j})
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +182,7 @@ func compile(ctx context.Context, c *http.Client, j job.Job) ([]byte, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusNoContent {
+	if !filter && res.StatusCode == http.StatusNoContent {
 		return nil, nil
 	}
 	if res.StatusCode != http.StatusOK {

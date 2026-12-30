@@ -78,6 +78,9 @@ func Read(r io.Reader, limit int) ([]byte, error) {
 }
 
 var (
+	filterName = regexp.MustCompile(`^[a-z0-9][a-z0-9_+-]{0,62}$`)
+	filterPin  = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 	cName    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.c$`)
 	cppName  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.(cpp|cc|cxx)$`)
 	header   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80}\.(h|hh|hpp|hxx)$`)
@@ -87,6 +90,21 @@ var (
 )
 
 func Header(name string) bool { return header.MatchString(name) }
+
+func FilterName(name string) bool { return filterName.MatchString(name) }
+
+// NULFilter recognizes only an exact, pinned, argument-free operation.
+func NULFilter(kind string) (name, pin string, ok bool) {
+	id, prefixed := strings.CutPrefix(kind, "nul-filter-v1:")
+	if !prefixed {
+		return "", "", false
+	}
+	name, pin, ok = strings.Cut(id, ":")
+	if !ok || !FilterName(name) || !filterPin.MatchString(pin) {
+		return "", "", false
+	}
+	return name, pin, true
+}
 
 func (j Job) Size() int {
 	n := len(j.Input.Data)
@@ -128,6 +146,12 @@ func (j Job) Validate(local bool) error {
 	}
 	if j.IsUnit() {
 		return j.validateUnit()
+	}
+	if _, _, ok := NULFilter(j.Kind); ok {
+		if j.Input.Name != "stdin" || len(j.Input.Data) == 0 || len(j.Input.Data) > MaxInput || len(j.Files) != 0 {
+			return errors.New("expected one bounded NUL filter input on stdin")
+		}
+		return nil
 	}
 	max := MaxInput
 	var primary, extra *regexp.Regexp

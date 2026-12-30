@@ -19,6 +19,7 @@ import (
 	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
 	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
+	"github.com/Nullbytes-Ltd/Chicken/internal/winfilter"
 	"golang.org/x/sys/windows"
 )
 
@@ -141,6 +142,28 @@ func (b *windowsBackend) Capabilities() job.Capabilities {
 	return c
 }
 
+// ConfigureFilter is called only at startup from the host CLI. Initiators
+// may have private streams. Only an agent with native access can advertise.
+func (b *windowsBackend) ConfigureFilter(name string, agent bool) (string, error) {
+	if b.policy.Mode != "strict" {
+		return "", errors.New("NUL filters require Strict mode")
+	}
+	kind, f, err := winfilter.Open(b.root, name)
+	if err != nil {
+		return "", err
+	}
+	f.Close()
+	if agent {
+		candidate := b.offer
+		candidate.Operations = append(candidate.Operations, kind)
+		if err := candidate.Check(candidate.Image, kind); err != nil {
+			return "", err
+		}
+		b.offer = candidate
+	}
+	return kind, nil
+}
+
 func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, error) {
 	if !SupportedAccount() {
 		return nil, errors.New("use a non-elevated 64-bit Windows account")
@@ -175,7 +198,7 @@ func openNative(ctx context.Context, p pool.Policy, platform string) (Backend, e
 }
 
 func (b *windowsBackend) probe(ctx context.Context) error {
-	probe, err := b.invoke(ctx, nil, 0, Services{})
+	probe, err := b.invoke(ctx, nil, 0, Services{}, "")
 	if err != nil {
 		return fmt.Errorf("Windows isolation probe: %w", err)
 	}
@@ -256,16 +279,20 @@ func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc S
 	if !j.IsProject() {
 		svc = Services{}
 	}
-	return b.invoke(ctx, data, j.OutputLimit(), svc)
+	filter := ""
+	if _, _, ok := job.NULFilter(j.Kind); ok {
+		filter = j.Kind
+	}
+	return b.invoke(ctx, data, j.OutputLimit(), svc, filter)
 }
 
-func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, svc Services) ([]byte, error) {
+func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, svc Services, filter string) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.policy.Seconds)*time.Second)
 	defer cancel()
-	h, err := newJob(b.policy)
+	h, err := newJob(b.policy, filter != "")
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +336,10 @@ func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, 
 		args = []string{"--probe"}
 		limit = 64
 	}
-	if svc.Relay != nil || svc.Dependencies != nil {
+	if filter != "" {
+		args = []string{"--nul-filter", filter}
+	}
+	if svc.Relay != nil || svc.Dependencies != nil || len(svc.Filters) != 0 {
 		pipe := `\\.\pipe\` + name
 		user, err := windows.GetCurrentProcessToken().GetTokenUser()
 		if err != nil {
@@ -320,8 +350,15 @@ func (b *windowsBackend) invoke(ctx context.Context, data io.Reader, limit int, 
 		if err != nil {
 			return nil, fmt.Errorf("project pipe: %w", err)
 		}
-		defer remote.ServeRelay(ctx, l, 17, svc.Relay, svc.Dependencies)()
+		defer remote.ServeRelay(ctx, l, 17, svc.Relay, svc.Dependencies, svc.Filters)()
 		env = append(env, "CHICKEN_PIPE="+pipe)
+		if len(svc.Filters) != 0 {
+			var kinds []string
+			for kind := range svc.Filters {
+				kinds = append(kinds, kind)
+			}
+			env = append(env, "CHICKEN_NUL_FILTERS="+strings.Join(kinds, ","))
+		}
 		if svc.Relay != nil {
 			env = append(env, "CHICKEN_DISTRIBUTE=1")
 		}

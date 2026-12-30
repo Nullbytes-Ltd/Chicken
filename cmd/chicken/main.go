@@ -38,6 +38,8 @@ TLS flags: -ca CA.pem -cert ID.pem -key ID.key
 Build and agent targets: -platform native|NAME (see make platforms)
 Project downloads: -offline (cache only) or -refresh (ignore cached copies)
 Use -require-native-nul for Windows projects that need the real device.
+Windows signed filters: agent -allow-nul-filter NAME and project
+-nul-filter NAME=https://host:7443 (repeatable, with TLS flags).
 Without files, build detects Cargo.toml or CMakeLists.txt in the current
 directory. Pass options before paths. Only the initiator links.
 `
@@ -65,6 +67,14 @@ func run(ctx context.Context, args []string) error {
 	var opts job.Options
 	var offline, refresh, accept, revoke bool
 	var output, workers, listen, platform string
+	var filters []string
+	addFilter := func(s string) error {
+		if len(filters) >= 16 || s == "" {
+			return errors.New("expected up to 16 named NUL filters")
+		}
+		filters = append(filters, s)
+		return nil
+	}
 	switch sub {
 	case "trust":
 		flags.BoolVar(&accept, "accept-best-effort-limits", false, "approve Trusted builds and agent jobs on this Mac with sampled resource limits and best-effort process cleanup")
@@ -78,7 +88,9 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&id.Key, "key", "", "TLS private key")
 		if sub == "agent" {
 			flags.StringVar(&listen, "listen", "127.0.0.1:7443", "agent address")
+			flags.Func("allow-nul-filter", "approve a registered signed Windows stdin filter by name (repeatable)", addFilter)
 		} else {
+			flags.Func("nul-filter", "route one registered signed Windows stdin filter to NAME=https://host:port (repeatable)", addFilter)
 			flags.StringVar(&output, "o", "a.out", "artifact path")
 			flags.BoolVar(&offline, "offline", false, "use only cached project dependencies")
 			flags.BoolVar(&refresh, "refresh", false, "download fresh project dependencies")
@@ -195,8 +207,42 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	offer := r.Capabilities()
 	var services sandbox.Services
+	if len(filters) != 0 {
+		registered, ok := r.(interface {
+			ConfigureFilter(string, bool) (string, error)
+		})
+		if !ok {
+			return errors.New("signed NUL filters require Windows LPAC")
+		}
+		seen := map[string]bool{}
+		for _, spec := range filters {
+			name, addr, route := strings.Cut(spec, "=")
+			if seen[name] || route != (sub != "agent") || route && addr == "" {
+				return errors.New("expected a unique filter NAME on the agent or NAME=https://host:port for a project")
+			}
+			seen[name] = true
+			kind, err := registered.ConfigureFilter(name, sub == "agent")
+			if err != nil {
+				return err
+			}
+			if route {
+				client, err := remote.FilterClient(addr, id, r.Capabilities().Image, p.Policy, kind)
+				if err != nil {
+					return err
+				}
+				if services.Filters == nil {
+					services.Filters = make(map[string]remote.Runner)
+				}
+				services.Filters[kind] = func(ctx context.Context, j job.Job) job.Result {
+					result := client(ctx, j)
+					fmt.Fprintf(os.Stderr, "filter %s on %s | %d credits\n", name, addr, result.Credits)
+					return result
+				}
+			}
+		}
+	}
+	offer := r.Capabilities()
 	local := build.Worker{Name: "local", Run: func(ctx context.Context, j job.Job) job.Result {
 		if err := offer.CheckFor(p.Policy.Mode, offer.Image, j.Kind); err != nil {
 			return job.Result{Error: err.Error()}
@@ -252,7 +298,7 @@ func run(ctx context.Context, args []string) error {
 		defer report()
 		return build.Project(ctx, j, output, local, os.Stderr)
 	}
-	if offline || refresh || opts.RequireNativeNUL || opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
+	if offline || refresh || len(filters) != 0 || opts.RequireNativeNUL || opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
 		return errors.New("project options require a Cargo or CMake project")
 	}
 	return build.Build(ctx, flags.Args(), output, lanes, local, os.Stderr)

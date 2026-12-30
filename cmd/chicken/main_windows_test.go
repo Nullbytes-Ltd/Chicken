@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,7 +56,12 @@ func TestWindowsAgentAndInitiator(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, append([]string{"agent", "-listen", addr}, tls...)) }()
+	agent := append([]string{"agent", "-listen", addr}, tls...)
+	filter := os.Getenv("CHICKEN_TEST_FILTER_CLI") == "1"
+	if filter {
+		agent = append(agent, "-allow-nul-filter", "signed-sort")
+	}
+	go func() { done <- run(ctx, agent) }()
 	for {
 		select {
 		case err := <-done:
@@ -85,5 +91,39 @@ func TestWindowsAgentAndInitiator(t *testing.T) {
 	got, err := exec.CommandContext(ctx, out).Output()
 	if err != nil || (string(got) != "42\n" && string(got) != "42\r\n") {
 		t.Fatalf("expected 42, got %q (%v)", got, err)
+	}
+	if !filter {
+		return
+	}
+	// This part needs a native-NUL test host with two slots. The project
+	// holds one while the same host's loopback agent reserves the other.
+	root := filepath.Join(tmp, "project")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"input":  "z\r\na\r\n",
+		"main.c": "int main(void){return 0;}",
+		"CMakeLists.txt": `cmake_minimum_required(VERSION 3.24)
+project(filter LANGUAGES C)
+execute_process(COMMAND signed-sort INPUT_FILE input OUTPUT_VARIABLE out
+                OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT out STREQUAL "a\nz")
+  message(FATAL_ERROR "filter output mismatch")
+endif()
+add_executable(filtered main.c)
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(tmp, "filtered.exe")
+	args = append([]string{"cmake", "-offline", "-nul-filter", "signed-sort=https://" + addr, "-o", target}, tls...)
+	if err := run(ctx, append(args, root)); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || !strings.HasPrefix(string(data), "MZ") {
+		t.Fatal("expected locally linked Windows artifact", err)
 	}
 }

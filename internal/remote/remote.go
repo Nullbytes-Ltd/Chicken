@@ -168,21 +168,33 @@ func (l limitedListener) Accept() (net.Conn, error) {
 	}
 }
 
-func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, policy pool.Policy, run Runner) error {
-	if err := policy.Validate(); err != nil {
-		return err
-	}
+func publicOffer(offer job.Capabilities) job.Capabilities {
 	// Local project and link operations are never available on the wire.
 	var ops []string
+	filters := false
 	for _, kind := range offer.Operations {
 		switch kind {
 		case job.C, job.CPP, job.Entry, job.Lib, job.PreC, job.PreCPP, job.CargoLib:
 			ops = append(ops, kind)
+		default:
+			if _, _, ok := job.NULFilter(kind); ok && offer.Check(offer.Image, kind) == nil {
+				ops = append(ops, kind)
+				filters = true
+			}
 		}
 	}
 	offer.Operations = ops
-	// Keep initiator-only details out of the protocol and its offer digest.
-	offer.WindowsNUL = ""
+	if !filters {
+		offer.WindowsNUL = ""
+	}
+	return offer
+}
+
+func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities, policy pool.Policy, run Runner) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	offer = publicOffer(offer)
 	if err := offer.CheckFor(policy.Mode, offer.Image, ""); err != nil {
 		return err
 	}
@@ -256,6 +268,33 @@ func Client(addr string, id Identity, image string) (Runner, error) {
 }
 
 func ClientFor(addr string, id Identity, image string, policy pool.Policy) (Runner, error) {
+	return clientFor(addr, id, image, policy, "")
+}
+
+// FilterClient binds one owner-selected HTTPS origin to one registered pin.
+// Neither the project nor the remote offer can add destinations or tools.
+func FilterClient(addr string, id Identity, image string, policy pool.Policy, kind string) (Runner, error) {
+	if _, _, ok := job.NULFilter(kind); !ok || policy.Mode != "strict" {
+		return nil, errors.New("invalid Strict NUL filter route")
+	}
+	run, err := clientFor(addr, id, image, policy, kind)
+	if err != nil {
+		return nil, err
+	}
+	// Parallel build scripts share one lane per approved route.
+	slot := make(chan struct{}, 1)
+	return func(ctx context.Context, j job.Job) job.Result {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+			return run(ctx, j)
+		case <-ctx.Done():
+			return job.Result{Error: ctx.Err().Error()}
+		}
+	}, nil
+}
+
+func clientFor(addr string, id Identity, image string, policy pool.Policy, filter string) (Runner, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -272,7 +311,15 @@ func ClientFor(addr string, id Identity, image string, policy pool.Policy) (Runn
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport:     &http.Transport{TLSClientConfig: cfg, TLSHandshakeTimeout: 5 * time.Second, DisableCompression: true, IdleConnTimeout: 15 * time.Second},
 	}
+	return dispatch(client, addr, image, policy, filter), nil
+}
+
+func dispatch(client *http.Client, addr, image string, policy pool.Policy, filter string) Runner {
 	return func(ctx context.Context, j job.Job) job.Result {
+		_, _, isFilter := job.NULFilter(j.Kind)
+		if (isFilter || filter != "") && j.Kind != filter {
+			return job.Result{Error: "operation outside approved worker route"}
+		}
 		if err := j.Validate(false); err != nil {
 			return job.Result{Error: err.Error()}
 		}
@@ -319,5 +366,5 @@ func ClientFor(addr string, id Identity, image string, policy pool.Policy) (Runn
 			return job.Result{Error: "invalid worker response"}
 		}
 		return result
-	}, nil
+	}
 }

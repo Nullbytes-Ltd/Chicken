@@ -48,7 +48,7 @@ Run `chicken capabilities` on the initiating machine and check `windows_nul`. Ch
 | Result | What runs inside the job |
 | --- | --- |
 | `native` | Windows grants the device to this token. The system command processor runs original batch files. Signed binaries, dynamically resolved Win32 calls and programs invoking System32 directly can open `NUL` themselves. |
-| `private` | Use the private streams and targeted adapters below. Native-only registrations stop before the tool launches. |
+| `private` | Use private streams, a targeted adapter or an approved remote filter. Local native-only registrations stop before the tool launches. |
 | Missing field | The SDK has no verified native result. Upgrade the SDK and CLI together. |
 
 Use `-require-native-nul` for a project that cannot accept a substitute. Chicken checks the initiator before snapshotting sources, opening the dependency cache or charging the project. A remote compile lane cannot supply this capability for the initiator. The flag also works with `build` when it detects a project.
@@ -71,7 +71,44 @@ If the vendor documents an environment setting for the null stream path, `-Strea
 ./scripts/windows-tool.ps1 -Name vendor-configured -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -StreamEnvironment VENDOR_NULL_DEVICE
 ```
 
-On a `private` host, Windows [checks resource access against the LPAC token](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer). A program with an unconditional device open and no configurable alternative needs a `native` initiator or a compatible vendor build. Chicken does not change device ACLs, intercept running programs, modify signed binaries or retry outside LPAC. Registration verifies the supplied hash. Check publisher trust separately.
+On a `private` host, Windows [checks resource access against the LPAC token](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer). If a signed program needs the real device, use the remote filter below when its interface fits. Other native-only programs still need a `native` initiator or a compatible vendor build. Chicken leaves the device ACL and signed program intact.
+
+### Remote signed filters
+
+Use this for a standalone signed tool that accepts **no arguments**, reads one nonempty input from stdin (up to 2 MiB) and writes one nonempty result to stdout (up to 8 MiB). The tool must finish without starting other programs. Only approve a tool you trust to process arbitrary data safely. Never register shells, script interpreters, build drivers, linkers or programs that execute input. A valid signature alone cannot establish what a program does.
+
+1. Install the same current SDK on both machines. With Chicken stopped, register the identical tool on both, using a lowercase alias and a SHA-256 digest obtained independently from the publisher. The installer checks the pin and [Windows signing trust](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature). Account for the registration on any other compiler lanes that must share the SDK fingerprint.
+
+   ```powershell
+   ./scripts/windows-tool.ps1 -Name vendor-gen -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -NativeNul -RemoteFilter
+   ./bin/chicken.exe capabilities
+   ```
+
+2. Compare `image` values. The worker must report `windows_nul` as `native`. The initiating machine may report `private`. On the worker, the owner explicitly approves the alias for this agent session. Restart without the flag to withdraw approval.
+
+   ```powershell
+   ./bin/chicken.exe agent -allow-nul-filter vendor-gen -listen 10.0.0.8:7443 -ca C:\keys\ca.pem -cert C:\keys\server.pem -key C:\keys\server.key
+   ```
+
+3. On the initiator, select exactly one authenticated worker for each alias. The following commands leave ordinary compilation local. Use `-workers` separately to distribute compilation. The `-offline` flag allows selected peers and restricts dependency fetching to the initiator's cache.
+
+   ```powershell
+   ./bin/chicken.exe cmake -offline -nul-filter vendor-gen=https://10.0.0.8:7443 -ca C:\keys\ca.pem -cert C:\keys\client.pem -key C:\keys\client.key -o demo.exe .\my-project
+   ./bin/chicken.exe cargo -offline -nul-filter vendor-gen=https://10.0.0.8:7443 -ca C:\keys\ca.pem -cert C:\keys\client.pem -key C:\keys\client.key -o demo.exe .\my-crate
+   ```
+
+Call the **alias** from CMake or `build.rs`, preserving Chicken's project environment. For example, a local CMake configuration can supply an input and collect the returned bytes directly.
+
+```cmake
+execute_process(COMMAND vendor-gen
+  INPUT_FILE "schema.txt"
+  OUTPUT_FILE "generated.h"
+  COMMAND_ERROR_IS_FATAL ANY)
+```
+
+Use `Command::new("vendor-gen")` with piped stdin and stdout from Rust. Invoking a vendor executable by absolute path bypasses the alias. Repeat the two approval flags for additional names, up to 16 per command. Each route processes one invocation at a time. An explicit route applies even on a native initiator. Without a route, the registered alias retains its local `-NativeNul` behavior. The separate `-require-native-nul` flag always requires device access on the initiator.
+
+Before each upload the initiator checks the mTLS peer's exact operation, tool pin, SDK image, native device capability and Strict LPAC limits. The worker checks the accepted offer, reserves a normal slot and credits, and checks the actual LPAC token for native device access. It rehashes the installed binary and holds a read lock through execution. The offline Job Object permits two processes, the guarded worker and the filter. Normal CPU, aggregate memory, host pressure, timeout and cleanup rules apply. Errors stop the invocation without trying another host or falling back locally. The agent gets only the filter request and stdin bytes. It has no project pipe, signing keys or dependency service inside the sandbox.
 
 ## Child streams when Windows denies NUL
 
@@ -169,7 +206,7 @@ Each project has a random [AppContainer-local pipe](https://learn.microsoft.com/
 - The [shared policy](hosts.md#allocate-capacity) lives under `%APPDATA%\chicken`. The agent and CLI share slot locks, credits and reservations. CPU units are millicores. The Windows rate is rounded down to hundredths of a percent of total CPU capacity. A single processor group with at most 64 logical processors is supported. The process count is capped at 64 per slot. Memory measures aggregate committed bytes, which differs from Linux cgroup accounting.
 - Jobs temporarily map an unused drive letter to the SDK for LLVM path resolution without granting directory access to ancestors. The mapping is visible in the user's session and removed after the job. An abrupt broker crash can leave a stale mapping or temporary profile. Restart the session and check for leftover data if cleanup fails.
 - Windows scratch storage uses a private directory on disk. It has no Linux-style hard tmpfs quota. Disk space, I/O, network bandwidth and the agent's own resource use are outside the Job Object limits. Use a dedicated account and volume with appropriate quotas. Only build trusted projects and accept work from trusted teammates.
-- The project relay accepts only typed compiler operations and approved dependency URLs on a random SID-restricted local pipe. Standalone compiler jobs receive no pipe. Decompression and build scripts run inside the sandbox.
+- The project relay accepts typed compiler operations, explicitly routed filters and approved dependency URLs on a random SID-restricted local pipe. Standalone compiler and filter jobs receive no project pipe. Decompression and build scripts run inside the initiating sandbox.
 
 ## Validate a disposable installation
 
@@ -179,6 +216,8 @@ $env:CHICKEN_TEST_SDK = Join-Path $env:APPDATA 'chicken\toolchains\native'
 ./test/windows-stream-tool.ps1
 go test -count=1 -v -run TestWindows ./internal/sandbox
 $env:CHICKEN_TEST_CLI = '1'
+# Optional on a native-NUL test host with two slots and the signed-sort fixture
+# $env:CHICKEN_TEST_FILTER_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// These are the only operations available to a project launcher. An agent
+// These are the compiler operations available to a project launcher. An agent
 // never receives a manifest, an executable, a shell command or a build tree.
 const (
 	PreC        = "clang-i"

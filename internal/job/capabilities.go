@@ -32,8 +32,7 @@ func (c Capabilities) Check(image, kind string) error {
 	return c.CheckFor("strict", image, kind)
 }
 
-// Only the initiator runs project tools. Remote compiler lanes do not
-// need this property and cannot satisfy it for the initiator.
+// A native-only project requires this property on the initiator itself.
 func (c Capabilities) CheckNativeNUL() error {
 	if c.Backend != "windows-lpac" || c.Mode != "strict" || c.WindowsNUL != "native" {
 		return errors.New("this project requires native Windows NUL access inside Strict LPAC. Check chicken capabilities on the initiating host")
@@ -63,6 +62,12 @@ func (c Capabilities) CheckFor(mode, image, kind string) error {
 	}
 	if image == "" || image != c.Image {
 		return errors.New("toolchain mismatch")
+	}
+	if _, _, ok := NULFilter(kind); ok {
+		if mode != "strict" || (c.Host != "windows-amd64" && c.Host != "windows-arm64") ||
+			c.Memory != "job-commit" || c.CheckNativeNUL() != nil {
+			return errors.New("signed NUL filter requires a Strict Windows LPAC worker with native NUL")
+		}
 	}
 	if len(c.Operations) == 0 || kind != "" && !slices.Contains(c.Operations, kind) {
 		return fmt.Errorf("unsupported operation %q", kind)

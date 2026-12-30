@@ -35,10 +35,10 @@ func ListenRelay(ctx context.Context, parent string, count int, run Runner, down
 		l.Close()
 		return "", nil, err
 	}
-	return dir, ServeRelay(ctx, l, count, run, downloads), nil
+	return dir, ServeRelay(ctx, l, count, run, downloads, nil), nil
 }
 
-func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, downloads http.Handler) func() {
+func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, downloads http.Handler, filters map[string]Runner) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	mux := http.NewServeMux()
 	var oversized atomic.Uint64
@@ -56,6 +56,9 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 	}
 	if downloads != nil {
 		mux.Handle("/deps", downloads)
+	}
+	if len(filters) != 0 {
+		mux.Handle("POST /filter", filterHandler(filters))
 	}
 	s := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -76,6 +79,21 @@ func ServeRelay(ctx context.Context, l net.Listener, count int, run Runner, down
 			fmt.Fprintf(os.Stderr, "local  %d preprocessed %s exceeded %d MiB and stayed on the initiator\n", n, unit, job.MaxPreprocessed>>20)
 		}
 	}
+}
+
+// Keep this endpoint separate from the compiler scheduler, including its
+// local fallback. Only the host's route table can select a peer.
+func filterHandler(filters map[string]Runner) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, status := readCompileRequest(r, true)
+		_, _, ok := job.NULFilter(req.Job.Kind)
+		run := filters[req.Job.Kind]
+		if status != 0 || !ok || run == nil {
+			http.Error(w, "unapproved NUL filter", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(run(r.Context(), req.Job))
+	})
 }
 
 // Cargo may run several scripts and rustc wrappers at once. Leave excess

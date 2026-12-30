@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +11,9 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
 	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
+	"github.com/Nullbytes-Ltd/Chicken/internal/winfilter"
 )
 
 func checkSandbox() error {
@@ -56,6 +59,12 @@ func checkSandbox() error {
 		return fmt.Errorf("cannot verify SDK permissions: %w", err)
 	}
 	probe := len(os.Args) == 2 && os.Args[1] == "--probe"
+	if len(os.Args) == 3 && os.Args[1] == "--nul-filter" {
+		if os.Getenv("CHICKEN_PIPE") != "" || !winbatch.NativeNUL() {
+			return fmt.Errorf("signed filter requires offline LPAC with native NUL")
+		}
+		return nil
+	}
 	if probe || os.Getenv("CHICKEN_PIPE") != "" {
 		// Establish this under the actual project token before reading input.
 		// The signed system shell must work without the SDK command processor.
@@ -75,6 +84,23 @@ func checkSandbox() error {
 		}
 	}
 	return nil
+}
+
+func runFilter(j job.Job) error {
+	name, _, _ := job.NULFilter(j.Kind)
+	kind, f, err := winfilter.Open(os.Getenv("CHICKEN_SDK"), name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if kind != j.Kind {
+		return fmt.Errorf("signed filter pin changed")
+	}
+	// No shell, project, arguments, temporary input files or relay handles.
+	cmd := exec.Command(f.Name())
+	cmd.Stdin = bytes.NewReader(j.Input.Data)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 func systemRedirects() bool {
