@@ -93,31 +93,44 @@ func Header(name string) bool { return header.MatchString(name) }
 
 func FilterName(name string) bool { return filterName.MatchString(name) }
 
-// V2 also pins the owner-installed argument template. Neither version
-// accepts arguments, paths or executable bytes from the remote caller.
-func FilterV2(kind string) bool { return strings.HasPrefix(kind, "nul-filter-v2:") }
+// The v2 binary transport also carries v3 operations. Old peers never
+// advertise these operations and cannot interpret them as a single file.
+func BinaryFilter(kind string) bool {
+	return strings.HasPrefix(kind, "nul-filter-v2:") || strings.HasPrefix(kind, "nul-filter-v3:")
+}
 
 func NULFilter(kind string) (name, pin string, ok bool) {
-	id, prefixed := strings.CutPrefix(kind, "nul-filter-v1:")
-	if FilterV2(kind) {
-		id = strings.TrimPrefix(kind, "nul-filter-v2:")
-		var template string
-		index := strings.LastIndexByte(id, ':')
-		if index < 0 {
-			return "", "", false
-		}
-		id, template = id[:index], id[index+1:]
-		if !filterPin.MatchString(template) {
-			return "", "", false
-		}
-	} else if !prefixed {
+	version, id, _ := strings.Cut(kind, ":")
+	name, id, _ = strings.Cut(id, ":")
+	pin, rest, more := strings.Cut(id, ":")
+	if !FilterName(name) || !filterPin.MatchString(pin) {
 		return "", "", false
 	}
-	name, pin, ok = strings.Cut(id, ":")
-	if !ok || !FilterName(name) || !filterPin.MatchString(pin) {
+	switch version {
+	case "nul-filter-v1":
+		ok = !more
+	case "nul-filter-v2":
+		ok = filterPin.MatchString(rest)
+	case "nul-filter-v3":
+		template, counts, _ := strings.Cut(rest, ":")
+		ok = filterPin.MatchString(template) && len(counts) == 3 && counts[1] == 'x' &&
+			counts[0] >= '1' && counts[0] <= '0'+MaxFilterFiles && counts[2] >= '1' && counts[2] <= '0'+MaxFilterFiles
+	}
+	if !ok {
 		return "", "", false
 	}
 	return name, pin, true
+}
+
+// FilterCounts is fixed by the owner's registration, never by the payload.
+func FilterCounts(kind string) (inputs, outputs int) {
+	if !strings.HasPrefix(kind, "nul-filter-v3:") {
+		return 0, 0
+	}
+	if _, _, ok := NULFilter(kind); !ok {
+		return 0, 0
+	}
+	return int(kind[len(kind)-3] - '0'), int(kind[len(kind)-1] - '0')
 }
 
 func (j Job) Size() int {
@@ -134,13 +147,16 @@ func (j Job) Size() int {
 // Validate allows projects and links only on the initiating machine. All
 // distributed compiler options and source paths have narrow allowlists.
 func (j Job) Validate(local bool) error {
-	if FilterV2(j.Kind) {
+	if BinaryFilter(j.Kind) {
 		_, _, ok := NULFilter(j.Kind)
 		if !ok || j.stream == nil || j.stream.r == nil || j.stream.size < 1 || j.stream.size > MaxFilter ||
 			j.stream.output < 1 || j.stream.output > MaxFilter || j.Input.Name != "" || j.Input.Executable ||
 			len(j.Input.Data) != 0 || len(j.Files) != 0 || j.Project != nil || len(j.Flags) != 0 ||
 			j.CrateName != "" || j.Edition != "" {
 			return errors.New("invalid signed filter stream")
+		}
+		if n, m := FilterCounts(j.Kind); n > 0 && (j.stream.size < 5*n || j.stream.output < 5*m) {
+			return errors.New("filter budget cannot hold all required files")
 		}
 		return nil
 	}
@@ -231,7 +247,7 @@ func (j Job) Validate(local bool) error {
 func Crate(name string) string { return strings.TrimSuffix(name, ".rs") }
 
 func (j Job) OutputLimit() int {
-	if FilterV2(j.Kind) && j.stream != nil {
+	if BinaryFilter(j.Kind) && j.stream != nil {
 		return j.stream.output
 	}
 	switch j.Kind {

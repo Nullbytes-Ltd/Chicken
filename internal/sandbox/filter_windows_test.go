@@ -122,7 +122,7 @@ func TestWindowsSignedFilterFiles(t *testing.T) {
 	var files, reverse string
 	for _, name := range []string{"signed-files", "signed-reverse", "signed-large"} {
 		kind, err := b.ConfigureFilter(name, false)
-		if err != nil || !job.FilterV2(kind) {
+		if err != nil || !job.BinaryFilter(kind) {
 			t.Fatal(name, kind, err)
 		}
 		if name == "signed-files" {

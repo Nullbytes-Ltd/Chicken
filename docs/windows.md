@@ -75,7 +75,7 @@ On a `private` host, Windows [checks resource access against the LPAC token](htt
 
 ### Remote signed filters
 
-Use this for a standalone signed tool that reads one nonempty input and produces one nonempty result. The basic registration below accepts no arguments and uses stdin (up to 2 MiB) and stdout (up to 8 MiB). For other supported interfaces, select [fixed arguments and larger files](#fixed-arguments-and-larger-files) at registration. Both use the same agent and project flags.
+Use this for a standalone signed tool that processes data in one invocation. The basic registration below accepts no arguments and uses stdin (up to 2 MiB) and stdout (up to 8 MiB). At registration you can instead select [fixed arguments and larger files](#fixed-arguments-and-larger-files) or [multiple inputs and outputs](#multiple-inputs-and-outputs). All three use the same agent and project flags.
 
 The tool must finish without starting other programs. Only approve a tool and options you trust to process arbitrary data safely. Never register shells, script interpreters, build drivers, linkers or programs that execute input. A valid signature alone cannot establish what a program does.
 
@@ -140,11 +140,47 @@ In a Cargo `build.rs`, use `Command::new("vendor-gen").args(["--format=header", 
 
 Each list contains 1–32 tokens. Literal options and values are case-sensitive and must appear in order. Use simple ASCII words, numbers and options such as `-O2`, `--mode=table` or `/R`. The installer rejects shell syntax, response files and embedded paths. Register a separate alias for each approved variant. Each optional placeholder occupies one entire argument and may appear once. These registrations require an explicit route, including on a native initiator.
 
-Paths must resolve to distinct regular files under the initiating job's workspace. Use relative paths without `..` or absolute paths inside that workspace. Device names, alternate streams, network paths, reparse points and hard-linked files are rejected. Only the launcher sees project filenames. The signed program receives the approved literals and fixed `input.bin` and `output.bin` names for the corresponding placeholders. Tools that infer behavior from extensions, need additional files or spawn children are outside this interface.
+Paths must resolve to distinct regular files under the initiating job's workspace. Use relative paths without `..` or absolute paths inside that workspace. Device names, alternate streams, network paths, reparse points and hard-linked files are rejected. Only the launcher sees project filenames. The signed program receives the approved literals and fixed `input.bin` and `output.bin` names for the corresponding unnumbered placeholders. Tools that infer behavior from extensions, require an undeclared file tree or spawn children are outside this interface.
 
 **Transfer limits.** Each direction is capped at the smallest of 32 MiB, one-sixteenth of the initiator's slot memory and one-sixteenth of the worker's slot memory. A 256 MiB slot allows 16 MiB each way. Both modes above with fixed arguments or `-LargeIO` use uncompressed binary transfers. The worker reserves credits for the input, maximum permitted result and full deadline, then settles using input bytes, returned bytes and elapsed time. The project allows two concurrent stdin staging files and processes one large transfer at a time. The original 24 MiB project snapshot limit is unchanged. Larger inputs can be generated during the build.
 
 Windows checks the size of a named output after the program exits and before returning it. The transfer limit cannot enforce a scratch volume quota while the tool writes. See [isolation and limits](#isolation-and-limits).
+
+#### Multiple inputs and outputs
+
+Use numbered placeholders when one invocation needs several files. For example, a generator may read a schema and a configuration file and produce a C source and a header together. Install the current SDK and register the same approved executable and argument list on both hosts. Use the actual flags of your signed tool.
+
+```powershell
+$template = @('--schema', '{input:1}', '--config', '{input:2}',
+              '--source', '{output:1}', '--header', '{output:2}')
+./scripts/windows-tool.ps1 -Name vendor-gen -Path 'C:\tools\vendor.exe' -Sha256 $publisherSha256 -NativeNul -RemoteFilter -FilterArgument $template
+```
+
+Approve `vendor-gen` on the agent and select its HTTPS address on the initiator as in [steps 2 and 3](#remote-signed-filters). Call the alias from the local project. The following CMake configuration creates both files in the local build directory.
+
+```cmake
+execute_process(COMMAND vendor-gen
+  --schema "${CMAKE_CURRENT_SOURCE_DIR}/api.schema" --config "${CMAKE_CURRENT_SOURCE_DIR}/format.cfg"
+  --source "${CMAKE_CURRENT_BINARY_DIR}/api.c" --header "${CMAKE_CURRENT_BINARY_DIR}/api.h"
+  COMMAND_ERROR_IS_FATAL ANY)
+```
+
+A Cargo `build.rs` can use the same registration and put both results in `OUT_DIR`.
+
+```rust
+let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+let status = std::process::Command::new("vendor-gen")
+    .args(["--schema", "api.schema", "--config", "format.cfg"])
+    .arg("--source").arg(dir.join("api.c"))
+    .arg("--header").arg(dir.join("api.h"))
+    .status().unwrap();
+assert!(status.success());
+```
+
+- Declare 1–8 inputs and 1–8 outputs. Number each group from 1 without gaps or duplicates. The groups may differ in size and their arguments may be interleaved. Each placeholder occupies one entire token. Mixing numbered and unnumbered placeholders is rejected. All declared files must be nonempty.
+- Each file has a fixed worker name such as `input-1.bin` or `output-2.bin`. The registration pins argument order, file counts and the executable. The worker reads no project paths, command strings or archives. It launches the signed tool once after validating and staging the entire input set.
+- The [transfer budget](#fixed-arguments-and-larger-files) applies to the **sum** in each direction, including four bytes per file for its length. Eight inputs share one input allowance. All outputs share one result allowance. The invocation reserves one worker slot and one credit charge covering both directions.
+- Create the output parents first. Use distinct paths and wait for the command to finish before reading the results. Chicken checks the complete result set, stages sibling files, and backs up prior results before replacing them. If a replacement fails, it attempts to restore all earlier files and reports failure. Independent filesystem renames cannot guarantee simultaneous visibility or rollback after process termination or interference from another writer.
 
 ## Child streams when Windows denies NUL
 
@@ -252,7 +288,7 @@ $env:CHICKEN_TEST_SDK = Join-Path $env:APPDATA 'chicken\toolchains\native'
 ./test/windows-stream-tool.ps1
 go test -count=1 -v -run TestWindows ./internal/sandbox
 $env:CHICKEN_TEST_CLI = '1'
-# Optional on a native-NUL test host with two slots and the signed-sort fixture
+# Optional on a native-NUL test host with two slots and the signed tool fixtures
 # $env:CHICKEN_TEST_FILTER_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```

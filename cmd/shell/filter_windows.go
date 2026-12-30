@@ -86,10 +86,6 @@ func runFileFilter(dir, alias, kind string, args []string) error {
 	if err != nil || registered != kind {
 		return errors.New("signed filter profile mismatch")
 	}
-	input, output, err := matchFilterArgs(template, args)
-	if err != nil {
-		return err
-	}
 	limit, err := strconv.Atoi(os.Getenv("CHICKEN_FILTER_LIMIT"))
 	if err != nil || limit < 1 || limit > job.MaxFilter {
 		return errors.New("invalid filter budget")
@@ -100,6 +96,13 @@ func runFileFilter(dir, alias, kind string, args []string) error {
 		return errors.New("invalid filter workspace")
 	}
 	if err := c.pin(c.root); err != nil {
+		return err
+	}
+	if count, _ := job.FilterCounts(kind); count > 0 {
+		return c.runFilterSet(kind, template, args, limit)
+	}
+	input, output, err := matchFilterArgs(template, args)
+	if err != nil {
 		return err
 	}
 	if input != "" {

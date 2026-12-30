@@ -1,0 +1,103 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/pool"
+	"github.com/Nullbytes-Ltd/Chicken/internal/remote"
+)
+
+// Exercise both project launchers in real LPAC jobs. The relay simulates
+// a pair-producing peer so this also runs on hosts denied native NUL.
+func TestWindowsProjectFileSets(t *testing.T) {
+	dir := os.Getenv("CHICKEN_TEST_SDK")
+	if dir == "" || os.Getenv("CHICKEN_TEST_STREAM_TOOL") != "1" {
+		t.Skip("requires staged signed filters")
+	}
+	b := windowsBackend{root: dir, policy: pool.Default, offer: strict("windows-lpac", "test", "job-commit")}
+	requireProjects(t, &b)
+	kind, err := b.ConfigureFilter("signed-pairs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, m := job.FilterCounts(kind); n != 2 || m != 2 {
+		t.Fatal("wrong file layout", kind)
+	}
+	if b.offer.WindowsNUL != "native" {
+		if _, err := b.ConfigureFilter("signed-pairs", true); err == nil {
+			t.Fatal("private agent accepted a file set")
+		}
+	}
+	var calls atomic.Int32
+	svc := Services{Filters: map[string]remote.Runner{
+		kind: func(_ context.Context, j job.Job) job.Result {
+			calls.Add(1)
+			var one, two bytes.Buffer
+			if j.Kind != kind || j.Input.Name != "" || len(j.Flags) != 0 || len(j.Files) != 0 || j.CopyFilterInputs([]io.Writer{&one, &two}) != nil || one.String() != "a" || two.String() != "bb" {
+				return job.Result{Error: "unexpected file contents or metadata"}
+			}
+			wire, _, err := job.JoinFilterFiles([]io.Reader{strings.NewReader("first"), strings.NewReader("second")}, []int64{5, 6}, j.OutputLimit())
+			if err != nil {
+				return job.Result{Error: err.Error()}
+			}
+			data, err := io.ReadAll(wire)
+			if err != nil {
+				return job.Result{Error: err.Error()}
+			}
+			return job.Result{Data: data}
+		},
+	}}
+	for _, project := range []job.Job{
+		{Kind: job.CMake, Project: &job.Options{Jobs: 1}, Files: []job.File{
+			{Name: "main.c", Data: []byte("int main(void){return 0;}")},
+			{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.24)
+project(test LANGUAGES C)
+file(WRITE "input a" "a")
+file(WRITE "input b" "bb")
+file(WRITE "out" "original")
+execute_process(COMMAND signed-pairs --pair "input b" out "input a" OUT RESULT_VARIABLE status ERROR_VARIABLE message)
+file(READ "out" saved)
+if(status STREQUAL "0" OR NOT saved STREQUAL "original" OR NOT message MATCHES "distinct")
+  message(FATAL_ERROR "duplicate output accepted")
+endif()
+file(MAKE_DIRECTORY "generated")
+execute_process(COMMAND signed-pairs --pair "input b" out "input a" "generated/out 2" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "out" one)
+file(READ "generated/out 2" two)
+if(NOT one STREQUAL "first" OR NOT two STREQUAL "second")
+  message(FATAL_ERROR "wrong result set")
+endif()
+add_executable(test main.c)
+`)},
+		}},
+		{Kind: job.Cargo, Project: &job.Options{Jobs: 1}, Files: []job.File{
+			{Name: "Cargo.toml", Data: []byte("[package]\nname=\"filepairs\"\nversion=\"0.1.0\"\nedition=\"2021\"\n")},
+			{Name: "src/main.rs", Data: []byte("fn main(){}")},
+			{Name: "build.rs", Data: []byte(`use std::{env,fs,path::PathBuf,process::Command};
+fn main(){
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(dir.join("a"),b"a").unwrap();
+    fs::write(dir.join("b"),b"bb").unwrap();
+    let mut cmd = Command::new("signed-pairs");
+    cmd.arg("--pair");
+    for name in ["b","out1","a","out2"] {cmd.arg(dir.join(name));}
+    assert!(cmd.status().unwrap().success());
+    assert_eq!(fs::read(dir.join("out1")).unwrap(),b"first");
+    assert_eq!(fs::read(dir.join("out2")).unwrap(),b"second");
+}`)},
+		}},
+	} {
+		calls.Store(0)
+		out, err := b.Execute(context.Background(), 0, project, svc)
+		if err != nil || calls.Load() != 1 || !bytes.HasPrefix(out, []byte("MZ")) {
+			t.Fatalf("%s file set: %d calls, %v", project.Kind, calls.Load(), err)
+		}
+	}
+}

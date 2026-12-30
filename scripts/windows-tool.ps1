@@ -24,6 +24,7 @@ if ($RemoteFilter -and (!(Test-Path -LiteralPath "$sdk\shell\features.txt" -Path
     throw 'Upgrade the Windows SDK for signed NUL filters'
 }
 $v2=$LargeIO -or $PSBoundParameters.ContainsKey('FilterArgument')
+$numbered=$false
 if ($v2) {
     if (!$RemoteFilter) {throw 'FilterArgument and LargeIO require -RemoteFilter'}
     if ((Get-Content -LiteralPath "$sdk\shell\features.txt") -cnotcontains 'nul-filter-v2') {
@@ -32,11 +33,30 @@ if ($v2) {
     # One literal per token. Only whole-token file placeholders vary.
     $seen=@{}
     foreach ($argToken in $FilterArgument) {
-        if ($argToken -cin @('{input}','{output}')) {
+        if ($argToken -cmatch '^\{(input|output):[1-8]\}\z') {
+            $numbered=$true
+            if ($seen[$argToken]) {throw 'Duplicate filter file placeholder'}
+            $seen[$argToken]=$true
+        } elseif ($argToken -cin @('{input}','{output}')) {
             if ($seen[$argToken]) {throw 'Duplicate filter file placeholder'}
             $seen[$argToken]=$true
         } elseif ($argToken -cnotmatch '^(?:--?|/)?[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62}(?:[=:][a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62})?\z') {
             throw 'Invalid filter argument. Use fixed option tokens, {input} or {output}.'
+        }
+    }
+    if ($numbered) {
+        if ((Get-Content -LiteralPath "$sdk\shell\features.txt") -cnotcontains 'nul-filter-v3') {
+            throw 'Upgrade the Windows SDK for multiple filter files'
+        }
+        foreach ($role in 'input','output') {
+            if ($seen["{$role}"] -or !$seen["{${role}:1}"]) {
+                throw 'Number both input and output placeholders starting at 1'
+            }
+            for ($index=2; $index -le 8; $index++) {
+                if ($seen["{${role}:$index}"] -and !$seen["{${role}:$($index-1)}"]) {
+                    throw 'Number filter file placeholders without gaps'
+                }
+            }
         }
     }
 }
@@ -106,7 +126,7 @@ try {
     if ($RemoteFilter) {
         $pin=$Sha256.ToLowerInvariant()
         if ($v2) {
-            $pin="v2:$pin"
+            $pin=if ($numbered) {"v3:$pin"} else {"v2:$pin"}
             [IO.File]::WriteAllText((Join-Path $dir 'filter.args'),($FilterArgument -join [char]10),[Text.Encoding]::ASCII)
         }
         [IO.File]::WriteAllText((Join-Path $dir 'filter.sha256'),$pin,[Text.Encoding]::ASCII)

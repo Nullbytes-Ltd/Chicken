@@ -61,7 +61,7 @@ func TestWindowsAgentAndInitiator(t *testing.T) {
 	agent := append([]string{"agent", "-listen", addr}, tls...)
 	filter := os.Getenv("CHICKEN_TEST_FILTER_CLI") == "1"
 	if filter {
-		agent = append(agent, "-allow-nul-filter", "signed-sort", "-allow-nul-filter", "signed-files")
+		agent = append(agent, "-allow-nul-filter", "signed-sort", "-allow-nul-filter", "signed-files", "-allow-nul-filter", "signed-indexed")
 	}
 	go func() { done <- run(ctx, agent) }()
 	for {
@@ -123,6 +123,11 @@ file(SHA256 "large output" digest)
 if(NOT length EQUAL 9437184 OR NOT digest STREQUAL EXPECTED)
   message(FATAL_ERROR "large signed filter output mismatch")
 endif()
+execute_process(COMMAND signed-indexed /R "large input" /O "indexed output" COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "indexed output" indexed)
+if(NOT indexed STREQUAL EXPECTED)
+  message(FATAL_ERROR "indexed signed filter output mismatch")
+endif()
 add_executable(filtered main.c)
 `,
 	} {
@@ -131,7 +136,9 @@ add_executable(filtered main.c)
 		}
 	}
 	target := filepath.Join(tmp, "filtered.exe")
-	args = append([]string{"cmake", "-offline", "-D", "EXPECTED=" + expected, "-nul-filter", "signed-sort=https://" + addr, "-nul-filter", "signed-files=https://" + addr, "-o", target}, tls...)
+	args = append([]string{"cmake", "-offline", "-D", "EXPECTED=" + expected,
+		"-nul-filter", "signed-sort=https://" + addr, "-nul-filter", "signed-files=https://" + addr,
+		"-nul-filter", "signed-indexed=https://" + addr, "-o", target}, tls...)
 	if err := run(ctx, append(args, root)); err != nil {
 		t.Fatal(err)
 	}

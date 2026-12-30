@@ -97,7 +97,10 @@ func runFilter(j job.Job) error {
 	if kind != j.Kind {
 		return fmt.Errorf("signed filter pin changed")
 	}
-	if job.FilterV2(kind) {
+	if count, _ := job.FilterCounts(kind); count > 0 {
+		return runFilterSet(j, f, os.Stdout)
+	}
+	if job.BinaryFilter(kind) {
 		return runFileFilter(j, f)
 	}
 	cmd := exec.Command(f.Name())

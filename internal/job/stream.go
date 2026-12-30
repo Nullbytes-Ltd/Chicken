@@ -41,7 +41,7 @@ func CompileRequest(ctx context.Context, url string, req Request) (*http.Request
 			return nil, err
 		}
 		contentType = StreamType
-		if FilterV2(req.Job.Kind) {
+		if BinaryFilter(req.Job.Kind) {
 			contentType = FilterType
 		}
 	} else {
@@ -76,22 +76,34 @@ type streamHeader struct {
 func (j Job) Streamed() bool { return j.stream != nil }
 
 func StreamFilter(kind string, size, output int, src io.Reader) (Job, error) {
-	if !FilterV2(kind) {
-		return Job{}, errors.New("expected a v2 filter")
+	if !BinaryFilter(kind) {
+		return Job{}, errors.New("expected a binary filter")
 	}
 	j := Job{Kind: kind, stream: &unitStream{r: src, size: size, output: output}}
 	if err := j.Validate(false); err != nil {
 		return Job{}, err
+	}
+	if count, _ := FilterCounts(kind); count > 0 {
+		// Check only the small size table here. Never read file contents
+		// until the entire request has passed admission.
+		header, _, err := readFileTable(src, count, size)
+		if err != nil {
+			return Job{}, err
+		}
+		j.stream.r = io.MultiReader(bytes.NewReader(header), src)
 	}
 	return j, nil
 }
 
 // LimitFilter preserves the single-use source and only narrows the budget.
 func (j Job) LimitFilter(limit int) (Job, error) {
-	if !FilterV2(j.Kind) || j.Validate(false) != nil || j.Size() > limit {
+	if !BinaryFilter(j.Kind) || j.Validate(false) != nil || j.Size() > limit {
 		return Job{}, errors.New("filter input exceeds slot budget")
 	}
-	return StreamFilter(j.Kind, j.Size(), min(limit, j.OutputLimit()), j.stream.r)
+	stream := *j.stream
+	stream.output = min(limit, stream.output)
+	j.stream = &stream
+	return j, j.Validate(false)
 }
 
 func StreamUnit(kind string, flags []string, size int, src io.Reader) (Job, error) {
@@ -149,7 +161,7 @@ func ReadFrame(r io.Reader, total int64) (Request, error) {
 	}
 	var j Job
 	var err error
-	if FilterV2(h.Kind) && len(h.Flags) == 0 {
+	if BinaryFilter(h.Kind) && len(h.Flags) == 0 {
 		j, err = StreamFilter(h.Kind, h.Size, h.Output, r)
 	} else if h.Output == 0 {
 		j, err = StreamUnit(h.Kind, h.Flags, h.Size, r)
@@ -204,8 +216,12 @@ func (j Job) CopySource(dst io.Writer) error {
 	if _, err := io.CopyN(dst, j.stream.r, int64(j.stream.size)); err != nil {
 		return err
 	}
+	return streamEOF(j.stream.r)
+}
+
+func streamEOF(r io.Reader) error {
 	var extra [1]byte
-	if n, err := io.ReadFull(j.stream.r, extra[:]); n != 0 || err != io.EOF {
+	if n, err := io.ReadFull(r, extra[:]); n != 0 || err != io.EOF {
 		return errors.New("unexpected data after streamed input")
 	}
 	return nil

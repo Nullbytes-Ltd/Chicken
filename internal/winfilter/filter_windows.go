@@ -21,6 +21,47 @@ type Tool struct {
 }
 
 var literal = regexp.MustCompile(`^(?:--?|/)?[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62}(?:[=:][a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62})?$`)
+var slot = regexp.MustCompile(`^\{(input|output):([1-8])\}$`)
+
+// Slots maps each numbered slot to its position in the immutable argument
+// list. A registration must declare contiguous inputs and outputs from 1.
+func Slots(args []string) (inputs, outputs []int, err error) {
+	bad := errors.New("expected unique, contiguous numbered input and output slots")
+	positions := [2][job.MaxFilterFiles]int{}
+	for pos, token := range args {
+		m := slot.FindStringSubmatch(token)
+		if m == nil {
+			if !literal.MatchString(token) {
+				return nil, nil, bad
+			}
+			continue
+		}
+		group := 0
+		if m[1] == "output" {
+			group = 1
+		}
+		index := int(m[2][0] - '1')
+		if positions[group][index] != 0 {
+			return nil, nil, bad
+		}
+		positions[group][index] = pos + 1
+	}
+	for group, dst := range []*[]int{&inputs, &outputs} {
+		for i, pos := range positions[group] {
+			if pos == 0 {
+				continue
+			}
+			if i != len(*dst) {
+				return nil, nil, bad
+			}
+			*dst = append(*dst, pos-1)
+		}
+		if len(*dst) == 0 {
+			return nil, nil, bad
+		}
+	}
+	return inputs, outputs, nil
+}
 
 // Profile reads the installed argument list. The operation includes the
 // digest of the exact tokens, including ordering and placeholder positions.
@@ -30,11 +71,15 @@ func Profile(dir, name string) (string, []string, error) {
 		return "", nil, fmt.Errorf("%s has no valid signed -RemoteFilter registration", name)
 	}
 	pin, v2 := strings.CutPrefix(string(raw), "v2:")
+	v3 := false
+	if !v2 {
+		pin, v3 = strings.CutPrefix(string(raw), "v3:")
+	}
 	kind := "nul-filter-v1:" + name + ":" + pin
 	if _, _, ok := job.NULFilter(kind); !ok {
 		return "", nil, errors.New("invalid filter pin")
 	}
-	if !v2 {
+	if !v2 && !v3 {
 		return kind, nil, nil
 	}
 	f, err := os.Open(filepath.Join(dir, "filter.args"))
@@ -47,12 +92,20 @@ func Profile(dir, name string) (string, []string, error) {
 		return "", nil, err
 	}
 	kind = fmt.Sprintf("nul-filter-v2:%s:%s:%x", name, pin, sha256.Sum256(data))
-	if len(data) == 0 {
+	if len(data) == 0 && !v3 {
 		return kind, nil, nil
 	}
 	args := strings.Split(string(data), "\n")
 	if len(args) > 32 {
 		return "", nil, errors.New("too many filter arguments")
+	}
+	if v3 {
+		in, out, err := Slots(args)
+		if err != nil {
+			return "", nil, err
+		}
+		kind = fmt.Sprintf("nul-filter-v3:%s:%s:%x:%dx%d", name, pin, sha256.Sum256(data), len(in), len(out))
+		return kind, args, nil
 	}
 	seen := map[string]bool{}
 	for _, token := range args {

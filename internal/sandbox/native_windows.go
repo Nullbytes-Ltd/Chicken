@@ -155,7 +155,7 @@ func (b *windowsBackend) ConfigureFilter(name string, agent bool) (string, error
 	f.Close()
 	if agent {
 		candidate := b.offer
-		if job.FilterV2(kind) {
+		if job.BinaryFilter(kind) {
 			candidate.MaxFilter = b.policy.FilterLimit()
 		}
 		candidate.Operations = append(candidate.Operations, kind)

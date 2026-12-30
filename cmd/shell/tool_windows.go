@@ -84,7 +84,7 @@ func runTool(self string) error {
 	name := filepath.Base(self)
 	for _, kind := range strings.Split(os.Getenv("CHICKEN_NUL_FILTERS"), ",") {
 		if alias, _, ok := job.NULFilter(kind); ok && strings.EqualFold(name, alias+".exe") {
-			if job.FilterV2(kind) {
+			if job.BinaryFilter(kind) {
 				dir := filepath.Join(filepath.Dir(self), "programs", name)
 				return runFileFilter(dir, alias, kind, os.Args[1:])
 			}

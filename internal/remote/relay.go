@@ -94,7 +94,7 @@ func filterHandler(filters map[string]Runner) http.Handler {
 			http.Error(w, "unapproved NUL filter", http.StatusBadRequest)
 			return
 		}
-		if job.FilterV2(req.Job.Kind) {
+		if job.BinaryFilter(req.Job.Kind) {
 			select {
 			case slot <- struct{}{}:
 				defer func() { <-slot }()

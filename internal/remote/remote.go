@@ -69,7 +69,7 @@ func readCompileRequest(r *http.Request, local bool) (job.Request, int) {
 		}
 		var err error
 		req, err = job.ReadFrame(r.Body, r.ContentLength)
-		if err != nil || job.FilterV2(req.Job.Kind) != (media == job.FilterType) || local && (req.Image != "" || req.Offer != "") {
+		if err != nil || job.BinaryFilter(req.Job.Kind) != (media == job.FilterType) || local && (req.Image != "" || req.Offer != "") {
 			return req, http.StatusBadRequest
 		}
 		return req, 0
@@ -128,7 +128,7 @@ func handler(offer job.Capabilities, policy pool.Policy, run Runner) http.Handle
 			http.Error(w, "toolchain mismatch", http.StatusConflict)
 			return
 		}
-		if job.FilterV2(req.Job.Kind) {
+		if job.BinaryFilter(req.Job.Kind) {
 			if max(req.Job.Size(), req.Job.OutputLimit()) > offer.MaxFilter || policy.CheckStream(req.Job) != nil {
 				http.Error(w, "filter exceeds slot budget", http.StatusRequestEntityTooLarge)
 				return
@@ -190,7 +190,7 @@ func publicOffer(offer job.Capabilities) job.Capabilities {
 			if _, _, ok := job.NULFilter(kind); ok && offer.Check(offer.Image, kind) == nil {
 				ops = append(ops, kind)
 				filters = true
-				largeFilters = largeFilters || job.FilterV2(kind)
+				largeFilters = largeFilters || job.BinaryFilter(kind)
 			}
 		}
 	}
@@ -343,7 +343,7 @@ func dispatch(client *http.Client, addr, image string, policy pool.Policy, filte
 			return job.Result{Error: err.Error()}
 		}
 		var digest string
-		if job.FilterV2(j.Kind) {
+		if job.BinaryFilter(j.Kind) {
 			offer, err := fetchOffer(ctx, client, addr, image, j.Kind, policy.Mode)
 			if err != nil {
 				return job.Result{Error: err.Error()}
@@ -390,8 +390,14 @@ func dispatch(client *http.Client, addr, image string, policy pool.Policy, filte
 			}
 			return job.Result{Error: fmt.Sprintf("%s (HTTP %d)", msg, res.StatusCode)}
 		}
-		if job.FilterV2(j.Kind) {
-			return job.ReadFilterResult(res, j.OutputLimit())
+		if job.BinaryFilter(j.Kind) {
+			result := job.ReadFilterResult(res, j.OutputLimit())
+			if _, count := job.FilterCounts(j.Kind); count > 0 && result.Error == "" {
+				if _, err := job.FilterOutputs(j.Kind, result.Data); err != nil {
+					return job.Result{Credits: result.Credits, Error: "invalid filter output set"}
+				}
+			}
+			return result
 		}
 		raw, err := job.Read(res.Body, 12<<20)
 		var result job.Result

@@ -73,7 +73,7 @@ func (p Policy) FilterLimit() int {
 }
 
 func (p Policy) CheckStream(j job.Job) error {
-	if job.FilterV2(j.Kind) {
+	if job.BinaryFilter(j.Kind) {
 		if max(j.Size(), j.OutputLimit()) > p.FilterLimit() {
 			return errors.New("signed filter exceeds slot budget")
 		}
@@ -175,7 +175,7 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 	defer unlock()
 	maxTime := time.Duration(p.Policy.Seconds) * time.Second
 	reservedBytes := j.Size()
-	if job.FilterV2(j.Kind) {
+	if job.BinaryFilter(j.Kind) {
 		reservedBytes += j.OutputLimit()
 	}
 	reserve := p.Policy.Cost(reservedBytes, maxTime)
@@ -209,7 +209,7 @@ func (p *Pool) Run(ctx context.Context, j job.Job, exec Execute) (result job.Res
 		err = context.Cause(monitored)
 	}
 	chargedBytes := j.Size()
-	if job.FilterV2(j.Kind) {
+	if job.BinaryFilter(j.Kind) {
 		chargedBytes += min(len(data), j.OutputLimit())
 	}
 	result.Credits = p.Policy.Cost(chargedBytes, time.Since(start))

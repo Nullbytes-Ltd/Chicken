@@ -42,6 +42,24 @@ try {
 ./scripts/windows-tool.ps1 -Name signed-files -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('/R','{input}','/O','{output}')
 ./scripts/windows-tool.ps1 -Name signed-reverse -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('/R')
 ./scripts/windows-tool.ps1 -Name signed-large -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -LargeIO
+foreach ($invalid in @(
+    '{input:1} {input:3} {output:1}',
+    '{input:1} {output:1} {output:1}',
+    '{input} {output:1}',
+    '{input:1} {output:9}',
+    '{input:1} {output:2}',
+    '{input:1}')) {
+    try {
+        ./scripts/windows-tool.ps1 -Name bad-set -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument ($invalid.Split(' '))
+        throw 'Accepted an unsafe file layout'
+    } catch {
+        if ($_.Exception.Message -notmatch '^(Number |Duplicate filter|Invalid filter argument)') {throw}
+    }
+}
+# The signed utility sorts one file. The two-pair fixture exercises the
+# initiating launcher with a test relay, never as a real sort invocation.
+./scripts/windows-tool.ps1 -Name signed-indexed -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('/R','{input:1}','/O','{output:1}')
+./scripts/windows-tool.ps1 -Name signed-pairs -Path $sort -Sha256 $sortPin -NativeNul -RemoteFilter -FilterArgument @('--pair','{input:2}','{output:1}','{input:1}','{output:2}')
 if ((Get-FileHash -LiteralPath "$sdk\tools\programs\signed-sort.exe\signed-sort.exe").Hash -ne $sortPin) {
     throw 'Registered filter changed'
 }
