@@ -21,35 +21,63 @@ type batchCopies struct {
 	remaining       int
 	names           map[string]string
 	files           []string
+	dirs            map[string]windows.Handle
 }
 
 func (c *batchCopies) close() {
 	for _, name := range c.files {
 		os.Remove(name)
 	}
+	for _, h := range c.dirs {
+		windows.CloseHandle(h)
+	}
+	c.files, c.dirs = nil, nil
+}
+
+// Pin directories from the root down without sharing delete access.
+// A checked directory cannot be renamed away before sibling creation.
+func (c *batchCopies) pin(dir string) error {
+	if c.dirs == nil {
+		c.dirs = make(map[string]windows.Handle)
+	}
+	if _, ok := c.dirs[dir]; ok {
+		return nil
+	}
+	if !strings.EqualFold(dir, c.root) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return errors.New("batch path outside workspace")
+		}
+		if err := c.pin(parent); err != nil {
+			return err
+		}
+	}
+	if len(c.dirs) >= 128 {
+		return errors.New("too many batch directories")
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != windows.FILE_ATTRIBUTE_DIRECTORY {
+		windows.CloseHandle(h)
+		return errors.New("unsafe batch directory")
+	}
+	c.dirs[dir] = h
+	return nil
 }
 
 // Open only regular files in this job. Reject reparse points, device paths,
 // streams and hard links. All I/O occurs in the caller's LPAC.
 func (c *batchCopies) read(path string) (string, error) {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		p, err := windows.UTF16PtrFromString(dir)
-		if err != nil {
-			return "", err
-		}
-		attr, err := windows.GetFileAttributes(p)
-		if err != nil {
-			return "", err
-		}
-		if attr&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return "", errors.New("batch directory is a reparse point")
-		}
-		if strings.EqualFold(dir, c.root) {
-			break
-		}
-		if filepath.Dir(dir) == dir {
-			return "", errors.New("batch path outside workspace")
-		}
+	if err := c.pin(filepath.Dir(path)); err != nil {
+		return "", err
 	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -83,7 +111,7 @@ func (c *batchCopies) stage(name, parent string, depth int) (string, error) {
 	if parent != "" && len(name) >= 5 && strings.EqualFold(name[:5], "%~dp0") {
 		name = filepath.Join(filepath.Dir(parent), name[5:])
 	}
-	if strings.ContainsAny(name, `%!*?^`) || strings.HasPrefix(name, `\\`) {
+	if strings.HasPrefix(name, `\\`) || strings.HasPrefix(name, "//") {
 		return "", nil
 	}
 	path, err := filepath.Abs(name)
@@ -91,7 +119,7 @@ func (c *batchCopies) stage(name, parent string, depth int) (string, error) {
 		return "", err
 	}
 	rel, err := filepath.Rel(c.root, path)
-	if err != nil || !filepath.IsLocal(rel) {
+	if err != nil || !filepath.IsLocal(rel) || strings.Count(rel, `\`) >= 128 || strings.ContainsAny(rel, `%!*?^`) {
 		return "", nil
 	}
 	key := strings.ToLower(path)
@@ -103,9 +131,10 @@ func (c *batchCopies) stage(name, parent string, depth int) (string, error) {
 	}
 	c.names[key] = ""
 	original, err := c.read(path)
+	// cmd resolves PATH and reports missing commands.
 	if os.IsNotExist(err) {
 		return "", nil
-	} // cmd resolves PATH and reports missing commands.
+	}
 	if err != nil {
 		return "", fmt.Errorf("read batch %s: %w", rel, err)
 	}
@@ -113,13 +142,15 @@ func (c *batchCopies) stage(name, parent string, depth int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body, err = winbatch.Scripts(body, func(child string) (string, error) {
+	c.remaining -= len(body) - len(original)
+	before := len(body)
+	body, err = winbatch.Scripts(body, c.remaining, func(child string) (string, error) {
 		return c.stage(child, path, depth+1)
 	})
 	if err != nil || body == original {
 		return "", err
 	}
-	if growth := len(body) - len(original); growth > 0 {
+	if growth := len(body) - before; growth > 0 {
 		c.remaining -= growth
 	}
 	if c.remaining < 0 {
@@ -159,7 +190,7 @@ func (c *batchCopies) command(raw string) (string, error) {
 		start++
 		end--
 	}
-	body, err := winbatch.Scripts(raw[start:end], func(path string) (string, error) { return c.stage(path, "", 0) })
+	body, err := winbatch.Scripts(raw[start:end], 8191-len(raw), func(path string) (string, error) { return c.stage(path, "", 0) })
 	if err != nil {
 		return "", err
 	}
@@ -173,9 +204,10 @@ func (c *batchCopies) command(raw string) (string, error) {
 // cmd /C "path with spaces.cmd" can quote the filename alone. An outer
 // pair around a command such as "call script.cmd" is handled separately.
 func quotedScript(s string) bool {
-	if strings.Count(s, `"`) != 2 || strings.ContainsAny(s, "&|<>") || strings.HasPrefix(strings.ToLower(s[1:]), "call ") {
+	first, _, ok := strings.Cut(s[1:], `"`)
+	if !ok || strings.HasPrefix(strings.ToLower(first), "call ") || strings.ContainsAny(first, "&|<>") {
 		return false
 	}
-	ext := filepath.Ext(s[1 : len(s)-1])
+	ext := filepath.Ext(first)
 	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
 }

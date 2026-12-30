@@ -17,24 +17,34 @@ import (
 	"strings"
 )
 
-const provider = "ck-stdio.dll"
+const (
+	provider    = "ck-stdio.dll"
+	maxToolSize = 256 << 20
+)
 
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_+-]{0,62}$`)
 var unsupported = errors.New("need an unsigned, unbound native x64 EXE with direct named KERNEL32 CreateFileA/W imports")
 
 func main() {
-	if len(os.Args) != 3 || !toolName.MatchString(os.Args[1]) || os.Getenv("APPDATA") == "" {
+	if len(os.Args) != 4 || !toolName.MatchString(os.Args[1]) || os.Getenv("APPDATA") == "" {
 		log.Fatal("use scripts/windows-tool.ps1 -DirectNul")
 	}
 	sdk := filepath.Join(os.Getenv("APPDATA"), "chicken", "toolchains", "native")
-	if err := install(sdk, os.Args[1], os.Args[2]); err != nil {
+	if err := install(sdk, os.Args[1], os.Args[2], os.Args[3]); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func install(sdk, name, pin string) error {
+func install(sdk, name, pin, source string) error {
 	dir := filepath.Join(sdk, "tools", "programs", name+".exe")
-	data, err := os.ReadFile(filepath.Join(dir, "original.bin"))
+	st, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxToolSize {
+		return errors.New("need a regular executable no larger than 256 MiB")
+	}
+	data, err := os.ReadFile(source)
 	if err != nil {
 		return err
 	}
@@ -50,6 +60,13 @@ func install(sdk, name, pin string) error {
 		exports[s] = true
 	}
 	if err := prepare(data, exports); err != nil {
+		return err
+	}
+	// No partial registration or SDK image change on rejected input.
+	if err = os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return err
+	}
+	if err = os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
 	out, err := os.OpenFile(filepath.Join(dir, name+".exe"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
@@ -117,15 +134,12 @@ func directOpens(f *pe.File, data, desc []byte, exports map[string]bool) (bool, 
 	return false, unsupported
 }
 
-func prepare(data []byte, exports map[string]bool) error {
-	f, err := pe.NewFile(bytes.NewReader(data))
-	if err != nil {
-		return unsupported
-	}
-	defer f.Close()
+func validateImage(f *pe.File) error {
 	header, ok := f.OptionalHeader.(*pe.OptionalHeader64)
-	if !ok || f.Machine != pe.IMAGE_FILE_MACHINE_AMD64 || f.Characteristics&(pe.IMAGE_FILE_EXECUTABLE_IMAGE|pe.IMAGE_FILE_DLL) != pe.IMAGE_FILE_EXECUTABLE_IMAGE ||
-		header.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_CUI && header.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI || header.NumberOfRvaAndSizes != 16 {
+	if !ok || f.Machine != pe.IMAGE_FILE_MACHINE_AMD64 ||
+		f.Characteristics&(pe.IMAGE_FILE_EXECUTABLE_IMAGE|pe.IMAGE_FILE_DLL) != pe.IMAGE_FILE_EXECUTABLE_IMAGE ||
+		header.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_CUI && header.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI ||
+		header.NumberOfRvaAndSizes != 16 || header.DllCharacteristics&pe.IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY != 0 {
 		return unsupported
 	}
 	for _, i := range []int{pe.IMAGE_DIRECTORY_ENTRY_SECURITY, pe.IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT, pe.IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT, pe.IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR} {
@@ -133,7 +147,37 @@ func prepare(data []byte, exports map[string]bool) error {
 			return unsupported
 		}
 	}
-	table := header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT]
+	// A name in one section must never also point into another section
+	// or the headers, even on an invalid image with overlapping file ranges.
+	if len(f.Sections) > 96 {
+		return unsupported
+	}
+	for i, s := range f.Sections {
+		if s.Size == 0 {
+			continue
+		}
+		if s.Offset < header.SizeOfHeaders {
+			return unsupported
+		}
+		for _, other := range f.Sections[:i] {
+			if other.Size != 0 && uint64(s.Offset) < uint64(other.Offset)+uint64(other.Size) && uint64(other.Offset) < uint64(s.Offset)+uint64(s.Size) {
+				return unsupported
+			}
+		}
+	}
+	return nil
+}
+
+func prepare(data []byte, exports map[string]bool) error {
+	f, err := pe.NewFile(bytes.NewReader(data))
+	if err != nil {
+		return unsupported
+	}
+	defer f.Close()
+	if err := validateImage(f); err != nil {
+		return err
+	}
+	table := f.OptionalHeader.(*pe.OptionalHeader64).DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT]
 	desc := importData(f, data, table.VirtualAddress)
 	if uint64(table.Size) > uint64(len(desc)) || table.Size > 1<<20 {
 		return unsupported

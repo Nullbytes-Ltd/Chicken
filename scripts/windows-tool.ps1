@@ -27,20 +27,23 @@ foreach ($folder in @("$sdk\bin","$sdk\shell","$env:SystemRoot\System32",$tools)
 }
 $file=Get-Item -LiteralPath $Path
 if ($file.PSIsContainer -or $file.Extension -ne '.exe') { throw 'Expected a standalone executable' }
+if ($DirectNul -and $file.Length -gt 256MB) { throw 'Direct NUL tools must fit in 256 MiB' }
 $source=[IO.File]::OpenRead($file.FullName)
 try {
     if ((Get-FileHash -InputStream $source -Algorithm SHA256).Hash -ne $Sha256) { throw 'Tool checksum mismatch' }
     $source.Position=0
     # Inherit the SDK's read/execute ACL. Refuse existing installations.
-    New-Item -ItemType Directory -Path $dir | Out-Null
-    $target=if ($DirectNul) {'original.bin'} else {$exe}
-    $dest=[IO.File]::Open((Join-Path $dir $target),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
-    try { $source.CopyTo($dest) } finally { $dest.Dispose() }
     if ($DirectNul) {
-        go run ./windows/toolstdio $Name $Sha256
+        go run ./windows/toolstdio $Name $Sha256 $file.FullName
         if ($LASTEXITCODE) {throw 'Cannot package this tool for direct NUL access'}
         [IO.File]::Copy("$sdk\shell\ck-stdio.dll",(Join-Path $dir 'ck-stdio.dll'),$false)
+        $target='original.bin'
+    } else {
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $target=$exe
     }
+    $dest=[IO.File]::Open((Join-Path $dir $target),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try { $source.CopyTo($dest) } finally { $dest.Dispose() }
     [IO.File]::WriteAllLines((Join-Path $dir 'paths.txt'),[string[]]@($StreamOption),[Text.Encoding]::ASCII)
     [IO.File]::Copy($launcher,(Join-Path $tools $exe),$false)
 } finally {

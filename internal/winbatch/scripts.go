@@ -1,8 +1,10 @@
 package winbatch
 
 import (
+	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Only inspect literal command positions. Leave shell expansion to cmd,
@@ -12,7 +14,10 @@ var script = regexp.MustCompile(`(?i)^[ \t(]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.(?
 // Scripts visits explicit .cmd/.bat names, preserving command arguments,
 // quoting, separators and spelling of the parent path. A caller may replace
 // only the basename with that of a private sibling copy.
-func Scripts(s string, replace func(string) (string, error)) (string, error) {
+func Scripts(s string, spare int, replace func(string) (string, error)) (string, error) {
+	if strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
+		return s, nil
+	}
 	var b strings.Builder
 	command, quoted := true, false
 	last := 0
@@ -39,6 +44,10 @@ func Scripts(s string, replace func(string) (string, error)) (string, error) {
 					base := strings.LastIndexAny(path, `\/`) + 1
 					if base == 0 && len(path) >= 5 && strings.EqualFold(path[:5], "%~dp0") {
 						base = 5
+					}
+					spare -= len(name) - (len(path) - base)
+					if spare < 0 {
+						return "", errors.New("expanded batch script too large")
 					}
 					b.WriteString(s[last : i+a+base])
 					b.WriteString(name)
@@ -68,5 +77,13 @@ func Scripts(s string, replace func(string) (string, error)) (string, error) {
 		return s, nil
 	}
 	b.WriteString(s[last:])
-	return b.String(), nil
+	result := b.String()
+	for rest := result; rest != ""; {
+		line, tail, _ := strings.Cut(rest, "\n")
+		if len(strings.TrimSuffix(line, "\r")) > 8191 {
+			return "", errors.New("expanded batch line too long")
+		}
+		rest = tail
+	}
+	return result, nil
 }

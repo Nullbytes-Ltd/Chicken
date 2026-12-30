@@ -69,7 +69,20 @@ type NUL >done.txt
 
 - Only exact, literal `NUL` and `NUL:` targets are replaced, including quoted targets. The adapter preserves quoted text, caret-escaped operators, `2>&1` and other destinations such as `NUL.txt`. At the start of a command, `type NUL` and `copy NUL` read the SDK's empty file because these commands inspect their source as a disk file.
 - Adaptation affects the disposable project snapshot, including files used as data. It leaves the checkout and package cache unchanged. Use ASCII or UTF-8 scripts. Files containing zero bytes or invalid UTF-8 pass through. The expanded snapshot must still fit 24 MiB. Chicken rejects rewritten lines over 8,191 bytes. Windows also limits commands [after expansion](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/command-line-string-limitation).
-- A redirect assembled by variable expansion, a script generated or unpacked after staging, or a command sent directly to the system shell can still reach the real device. For these cases use `>"%CHICKEN_NUL%"` or `<"%CHICKEN_NUL%"` explicitly. Keep the environment variable intact.
+
+### Generated batch files
+
+Pass a generated `.cmd` or `.bat` file to the project command processor once the generator closes it. For example, this works during CMake configuration.
+
+```cmake
+file(WRITE "${CMAKE_BINARY_DIR}/probe.cmd" "@echo off\r\necho quiet >NUL\r\n")
+execute_process(COMMAND "$ENV{ComSpec}" /d /c probe.cmd
+                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+```
+
+At each `/C` invocation the [project shell](../cmd/shell/generated_windows.go) reads literal script paths inside the disposable job directory. This includes `call`, quoted names and nested calls such as `call "%~dp0helper.bat"`. It creates private sibling copies only where adaptation is needed, runs Windows `cmd.exe` under the same token and removes those copies on return. The generator's files stay unchanged. Arguments, exit codes and `%~dp0` are preserved. A script inspecting its own filename through `%0` or `%~f0` can see the temporary name.
+
+Each invocation can inspect 32 script paths, eight levels of nested calls and 128 directories within a 24 MiB budget. Use regular files with one link. Reparse points are rejected. Only files present when the shell starts can be adapted. For a script generated later within the same invocation, launch a fresh project shell from the build tool. For a dynamically constructed redirect, a path resolved by the shell at runtime or a direct invocation of System32's shell, use `>"%CHICKEN_NUL%"` or `<"%CHICKEN_NUL%"` explicitly.
 
 ### Precompiled project tools
 
@@ -81,13 +94,25 @@ If existing scripts already pass `NUL` to a tool by name, the host owner can reg
 ./scripts/windows-tool.ps1 -Name vendor-codegen -Path 'C:\tools\vendor-codegen.exe' -Sha256 $publisherSha256 -StreamOption @('-i','--output=','/log:')
 ```
 
-The installer checks the pin and stages a byte-for-byte copy in the read-only SDK. It refuses existing names and never executes the tool. Install the same extension on participating hosts and compare SDK images. As with the SDK itself, use only redistributable, non-sensitive files. Chicken excludes project `.exe` files from snapshots.
+With only `-StreamOption`, the installer checks the pin and stages a byte-for-byte copy in the read-only SDK. It refuses existing names and never executes the tool. Install the same extension on participating hosts and compare SDK images. As with the SDK itself, use only redistributable, non-sensitive files. Chicken excludes project `.exe` files from snapshots.
+
+#### Programs that open NUL internally
+
+For an approved standalone tool that opens the device directly, use `-DirectNul` from the Chicken checkout with Go installed. Use a tool you have permission to adapt and verify its publisher's SHA-256 independently. No path arguments are required.
+
+```powershell
+./scripts/windows-tool.ps1 -Name vendor-helper -Path 'C:\tools\vendor-helper.exe' -Sha256 $publisherSha256 -DirectNul
+```
+
+The [installer](../windows/toolstdio/main.go) keeps the original bytes as `original.bin`, rechecks the pin and prepares a separate SDK copy. The copy binds supported direct `KERNEL32.dll` file opens to the SDK's fixed `ck-stdio.dll`. The provider handles synchronous `CreateFileA` and `CreateFileW` calls to exact NUL names. Other imports use the original Windows functions. The export list comes from the pinned LLVM-MinGW SDK. One connection per process serves repeated opens through the existing project pipe. No running process, installed vendor file, machine setting or system DLL is changed.
+
+Use unsigned native x64 console or GUI tools up to 256 MiB with ordinary, named direct imports. The packager rejects embedded signatures, forced integrity, DLLs, managed code, bound or delayed imports and unsupported import layouts. Calls resolved at runtime, native NT calls and opens made inside another library such as a dynamically linked C runtime do not go through this adapter. For signed tools or other unsupported programs use a configurable stream option or a compatible vendor build. You can combine `-DirectNul` and `-StreamOption`.
 
 Only project jobs add these launchers to the end of their private `PATH`. The launcher passes the program its original arguments with exact null values replaced only for the declared, case-sensitive options. A trailing `=` or `:` selects a joined value. Other options take a separate argument. Arguments after `--` are left alone. Calling the program by absolute path bypasses this launcher.
 
 Each project has a random [AppContainer-local pipe](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea) with a 32-connection limit. It rejects remote clients, returns EOF on reads and drains output in fixed buffers. A full pool returns `ERROR_PIPE_BUSY`. The worker, launchers and tools share the same LPAC and Job Object limits. No host service receives this output.
 
-**Compatibility boundary** — The stream identifies as a pipe. It cannot provide seeking, device-specific operations or every file creation mode. A binary that hard-codes an internal open of `NUL` and ignores arguments and inherited handles still needs a vendor option or a compatible build on hosts that deny that open. Chicken never changes device permissions, remaps [session-wide DOS device names](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name) for `NUL`, patches a registered binary or retries outside LPAC.
+**Compatibility boundary** — The stream identifies as a pipe. It cannot provide seeking, device-specific operations or every file creation mode. Chicken never changes device permissions, remaps [session-wide DOS device names](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name) for `NUL` or retries outside LPAC.
 
 ## Isolation and limits
 
@@ -110,4 +135,4 @@ $env:CHICKEN_TEST_CLI = '1'
 go test -timeout 14m -count=1 -v -run TestWindowsAgentAndInitiator ./cmd/chicken
 ```
 
-The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, nested batch scripts, precompiled tool registration, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.
+The SDK tests require working Cargo and CMake builds. They check direct device opens in a dependency, child pipes, pipe exhaustion and recovery, generated and nested batch scripts, both precompiled tool modes, final executable imports, cold and offline dependency resolution, and C/C++ dispatch from `build.rs`. The CLI test requires a non-elevated, initialized test account. It charges the test pool, uses disposable loopback TLS credentials and runs the trusted C++ example. Use a separate test profile to protect production credits.

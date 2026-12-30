@@ -226,6 +226,13 @@ execute_process(COMMAND "${CMAKE_C_COMPILER}" -E "${CMAKE_SOURCE_DIR}/answer.c" 
 if(NOT status STREQUAL "0" OR NOT captured STREQUAL "")
   message(FATAL_ERROR "Clang output path failed, result ${status}")
 endif()
+file(WRITE "${CMAKE_BINARY_DIR}/generated.bat" "@echo off\r\ntype NUL >empty || exit /b 31\r\necho muted >>NUL && echo generated\r\n")
+execute_process(COMMAND "$ENV{ComSpec}" /d /c generated.bat
+                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+                OUTPUT_VARIABLE captured OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT captured STREQUAL "generated")
+  message(FATAL_ERROR "generated batch failed, result ${status}")
+endif()
 add_library(answer STATIC answer.c)
 add_executable(demo main.cpp)
 target_link_libraries(demo PRIVATE answer)
