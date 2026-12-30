@@ -55,7 +55,7 @@ jobs:
           $root = Join-Path $env:APPDATA "chicken\fxc-ci\$env:GITHUB_SHA"
           Set-Location -LiteralPath (Join-Path $root 'cmd\chicken')
           $test = Join-Path $root 'bin\fxc-pair.test.exe'
-          $result = & $test -test.timeout=16m -test.v -test.run '^TestWindowsSignedFXCTwoHosts$' 2>&1
+          $result = & $test '-test.timeout=16m' '-test.v' '-test.run' '^TestWindowsSignedFXCTwoHosts$' 2>&1
           # Keep local paths, private endpoints and raw test output off public logs.
           if ($LASTEXITCODE -ne 0 -or !($result -match '^--- PASS: TestWindowsSignedFXCTwoHosts ')) {
             throw 'FXC pair failed or skipped. Check staging, host probes, pool, peer and mTLS.'
