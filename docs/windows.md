@@ -317,3 +317,39 @@ go test -timeout 14m -count=1 -v -run '^TestWindowsSignedFXC$' ./cmd/chicken
 ```
 
 The test starts an authenticated loopback agent with only `signed-fxc` approved. An unapproved shader model must leave both destinations intact. One approved invocation takes HLSL source and binary metadata, then returns shader bytecode and a disassembly. CMake verifies the embedded metadata and shader constants before linking locally. The shader never runs. The worker stays offline under Strict LPAC throughout.
+
+### Test two Windows machines
+
+Use two non-elevated Windows x64 accounts on separate machines with private connectivity. Each needs **one free slot** and enough credits in its own initialized Strict test pool. The default pool is sufficient. Keep the existing host limits and device permissions. The test uses an existing private route and [dedicated mTLS identities](hosts.md#connect-a-worker). Keep each private key on its own host.
+
+**Prepare both machines** from the same revision with the same Go version. Follow [Install](#install) with a fresh disposable profile on each. Stage only the FXC fixture on top of each base SDK. The separate stream tests register OS binaries that can differ across Windows builds and change the SDK fingerprint.
+
+```powershell
+$env:CHICKEN_TEST_SDK = Join-Path $env:APPDATA 'chicken\toolchains\native'
+./test/windows-fxc.ps1
+./bin/chicken.exe capabilities
+```
+
+Compare `image` after staging. Both machines must report the same value, `windows-lpac` and `strict`. Choose an initiator reporting `windows_nul` of `private` and a worker reporting `native`. The test also checks the actual device in the initiating project. A failure of shell redirects alone is insufficient. Use the [cached package option](#test-a-signed-multi-file-tool) for offline FXC setup.
+
+**On the worker**, the owner starts the standard agent with explicit approval for this alias. Substitute the worker's private interface address and a server certificate with that IP in its subject alternative names. Allow only the intended test client to reach the listener.
+
+```powershell
+./bin/chicken.exe agent -listen 10.0.0.8:7443 -allow-nul-filter signed-fxc `
+  -ca C:\keys\test-ca.pem -cert C:\keys\worker.pem -key C:\keys\worker.key
+```
+
+**On the initiator**, point the test at that same HTTPS origin. Use a literal private IP and port, with brackets around an IPv6 address. Loopback and addresses assigned to the initiator are rejected. Set these variables in a dedicated PowerShell session.
+
+```powershell
+$env:CHICKEN_TEST_CLI = '1'
+$env:CHICKEN_TEST_FXC_PEER = 'https://10.0.0.8:7443'
+$env:CHICKEN_TEST_FXC_CA = 'C:\keys\test-ca.pem'
+$env:CHICKEN_TEST_FXC_CERT = 'C:\keys\initiator.pem'
+$env:CHICKEN_TEST_FXC_KEY = 'C:\keys\initiator.key'
+go test -timeout 14m -count=1 -v -run '^TestWindowsSignedFXCTwoHosts$' ./cmd/chicken
+```
+
+The [two-host test](../cmd/chicken/fxc_pair_windows_test.go) skips only when `CHICKEN_TEST_FXC_PEER` is absent. Once selected, an incomplete setup or incompatible worker fails the test. Before dispatch, a local CMake probe requires Windows to deny direct access to both `NUL` and `\\.\NUL` inside LPAC. The client negotiates the signed 2×2 operation and the smaller transfer allowance over mutual TLS. Only the shader and fresh binary metadata travel to the worker. Success requires both verified outputs, one positive FXC charge from the specified peer, one local CMake charge and a locally linked Windows executable.
+
+Stop the test agent with Ctrl+C to withdraw approval and close the test shell on the initiator. The ordinary CI and loopback tests exercise individual checks. A full two-machine pass requires the separate test above.

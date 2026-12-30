@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,11 +128,19 @@ func TestWindowsProjectFileSets(t *testing.T) {
 			return job.Result{Data: data}
 		},
 	}}
+	// Exercise the two-host fixture's device check on the actual local
+	// LPAC, including CI machines that cannot serve native NUL filters.
+	probe, err := os.ReadFile(filepath.Join("..", "..", "test", "windows-fxc-nul.cmake"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, project := range []job.Job{
-		{Kind: job.CMake, Project: &job.Options{Jobs: 1}, Files: []job.File{
+		{Kind: job.CMake, Project: &job.Options{Jobs: 1, Defines: []string{"EXPECTED_NUL=" + b.offer.WindowsNUL}}, Files: []job.File{
 			{Name: "main.c", Data: []byte("int main(void){return 0;}")},
-			{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.24)
+			{Name: "windows-fxc-nul.cmake", Data: probe},
+			{Name: "CMakeLists.txt", Data: []byte(`cmake_minimum_required(VERSION 3.25)
 project(test LANGUAGES C)
+include(windows-fxc-nul.cmake)
 file(WRITE "input a" "a")
 file(WRITE "input b" "bb")
 file(WRITE "out" "original")

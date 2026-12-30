@@ -164,13 +164,31 @@ func TestWindowsSignedFXC(t *testing.T) {
 		t.Skip("requires staged FXC and an approved native-NUL loopback worker")
 	}
 	ctx, addr, tls := startWindowsAgent(t, "signed-fxc")
+	runFXCProject(t, ctx, "native", "https://"+addr, tls)
+}
+
+func runFXCProject(t *testing.T, ctx context.Context, expectedNUL, peer string, tls []string) {
+	t.Helper()
+	requireSignedFXC(t)
+	probe, err := os.ReadFile(filepath.Join("..", "..", "test", "windows-fxc-nul.cmake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stale bytecode file from a previous invocation must never pass.
+	var metadata [13]byte
+	metadata[1] = 0xff
+	if _, err := rand.Read(metadata[2:]); err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	for name, data := range map[string]string{
-		"pixel shader.hlsl": "float4 main(): SV_Target { return float4(0.125,0.25,0.5,1.0); }",
-		"metadata.bin":      "Chicken\x00\xff\x01FXC",
-		"main.c":            "int main(void){return 0;}",
-		"CMakeLists.txt": `cmake_minimum_required(VERSION 3.24)
+		"pixel shader.hlsl":     "float4 main(): SV_Target { return float4(0.125,0.25,0.5,1.0); }",
+		"metadata.bin":          string(metadata[:]),
+		"windows-fxc-nul.cmake": string(probe),
+		"main.c":                "int main(void){return 0;}",
+		"CMakeLists.txt": `cmake_minimum_required(VERSION 3.25)
 project(shader LANGUAGES C)
+include(windows-fxc-nul.cmake)
 set(object "pixel shader.cso")
 set(listing "pixel shader.asm")
 file(WRITE "${object}" "old bytecode")
@@ -206,10 +224,19 @@ add_executable(filtered main.c)
 		}
 	}
 	target := filepath.Join(t.TempDir(), "filtered.exe")
-	args := append([]string{"cmake", "-offline", "-nul-filter", "signed-fxc=https://" + addr, "-o", target}, tls...)
-	if err := run(ctx, append(args, root)); err != nil {
-		t.Fatal(err)
+	args := append([]string{"cmake", "-offline", "-workers", "local", "-D", "EXPECTED_NUL=" + expectedNUL,
+		"-nul-filter", "signed-fxc=" + peer, "-o", target}, tls...)
+	// Use the CLI built by scripts/windows.ps1 and check its actual charges.
+	// No command, credential or endpoint is supplied by the project.
+	cli := filepath.Join("..", "..", "bin", "chicken.exe")
+	log, err := exec.CommandContext(ctx, cli, append(args, root)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("FXC project failed: %v\n%s", err, log)
 	}
+	if err := checkFXCCharges(string(log), peer); err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	t.Logf("%s", log)
 	if data, err := os.ReadFile(target); err != nil || !strings.HasPrefix(string(data), "MZ") {
 		t.Fatal("expected locally linked Windows artifact", err)
 	}
