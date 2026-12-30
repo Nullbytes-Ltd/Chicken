@@ -320,7 +320,7 @@ The test starts an authenticated loopback agent with only `signed-fxc` approved.
 
 ### Test two Windows machines
 
-For automated execution on approved self-hosted runners, see [Windows FXC pair in GitHub Actions](windows-fxc-ci.md). The following commands run the same project manually.
+For a local Windows host and a prepared Windows Server VM, see [Run the FXC pair in VirtualBox](../test/virtualbox-fxc/README.md). For approved self-hosted runners, see [Windows FXC pair in GitHub Actions](windows-fxc-ci.md). The following commands run the same project manually.
 
 Use two non-elevated Windows x64 accounts on separate machines with private connectivity. Each needs **one free slot** and enough credits in its own initialized Strict test pool. The default pool is sufficient. Keep the existing host limits and device permissions. The test uses an existing private route and [dedicated mTLS identities](hosts.md#connect-a-worker). Keep each private key on its own host.
 

@@ -6,6 +6,9 @@
 *.crt
 *.csr
 *.srl
+*.pfx
+*.p12
+*.clixml
 *.tar
 *.test
 *.exe
@@ -15,3 +18,22 @@
 .vscode/
 /sandbox/worker
 /sandbox/launcher
+
+# Local Windows FXC enrollment, lab credentials and VirtualBox media
+/Chicken-VM/
+/work/fxc-lpac-local/
+Local-FXC.json
+Run-FXC.cmd
+/test/virtualbox-fxc/*.json
+/test/virtualbox-fxc/*.log
+/test/virtualbox-fxc/fxc-*/
+*.iso
+*.vbox
+*.vbox-prev
+*.vdi
+*.vhd
+*.vhdx
+*.vmdk
+*.ova
+*.ovf
+*.sav
