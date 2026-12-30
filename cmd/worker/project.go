@@ -71,19 +71,21 @@ func stageProjectShell() error {
 // Probe child creation in the same disposable LPAC and Job Object as
 // the isolation checks. Never grant a project relay for these fixed inputs.
 func probeWindowsProjects() error {
-	probe := "strict-v2"
+	probe := "strict-v3 " + os.Getenv("CHICKEN_WINDOWS_NUL")
 	// Exercise the actual command processor and stream inside the probe's
 	// disposable container. Withhold both project kinds on incompatibility.
 	if !winbatch.ValidPipe(os.Getenv("CHICKEN_NUL")) {
 		_, err := fmt.Print(probe)
 		return err
 	}
-	shell := exec.Command(filepath.Join(os.Getenv("CHICKEN_SDK"), "shell", "cmd.exe"),
-		"/d", "/c", "type NUL >NUL && echo ready")
-	shell.Stdin = os.Stdin
-	if out, err := shell.Output(); err != nil || strings.TrimSpace(string(out)) != "ready" {
-		_, err = fmt.Print(probe)
-		return err
+	if os.Getenv("CHICKEN_WINDOWS_NUL") != "native" {
+		shell := exec.Command(filepath.Join(os.Getenv("CHICKEN_SDK"), "shell", "cmd.exe"),
+			"/d", "/c", "type NUL >NUL && echo ready")
+		shell.Stdin = os.Stdin
+		if out, err := shell.Output(); err != nil || strings.TrimSpace(string(out)) != "ready" {
+			_, err = fmt.Print(probe)
+			return err
+		}
 	}
 	files := map[string]string{
 		"Cargo.toml":  "[package]\nname=\"probe\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[lib]\npath=\"lib.rs\"\n",
@@ -111,10 +113,15 @@ func windowsEnv() []string {
 		"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="+windowsTool("chicken-rust-link"),
 		"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS=-Clink-self-contained=yes",
 		"CARGO_INCREMENTAL=0", "CC="+filepath.ToSlash(windowsTool("clang")), "CXX="+filepath.ToSlash(windowsTool("clang++")),
-		"RUSTC="+windowsTool("rustc"), "CHICKEN_LAUNCHER="+launcherPath, "CHICKEN_SCRATCH="+filepath.ToSlash(scratchDir()))
+		"RUSTC="+windowsTool("rustc"), "CHICKEN_LAUNCHER="+launcherPath, "CHICKEN_SCRATCH="+filepath.ToSlash(scratchDir()),
+		"CHICKEN_PREPARE_BATCH="+filepath.Join(os.Getenv("CHICKEN_SDK"), "shell", "chicken-prepare-batch.exe"))
 }
 
 func runProject(j job.Job) error {
+	nativeNUL := runtime.GOOS == "windows" && os.Getenv("CHICKEN_WINDOWS_NUL") == "native"
+	if j.Project.RequireNativeNUL && !nativeNUL {
+		return errors.New("native Windows NUL unavailable in the current project sandbox")
+	}
 	if runtime.GOOS == "darwin" {
 		sourceRoot = filepath.Join(scratchDir(), "src")
 		buildRoot = filepath.Join(scratchDir(), "out")
@@ -126,7 +133,7 @@ func runProject(j job.Job) error {
 		buildRoot = filepath.Join(scratchDir(), "out")
 		launcherPath = filepath.ToSlash(windowsTool("launcher"))
 		providerPath = filepath.ToSlash(filepath.Join(os.Getenv("CHICKEN_SDK"), "provider.cmake"))
-		if j.Kind == job.Cargo {
+		if j.Kind == job.Cargo && !nativeNUL {
 			if err := stageProjectShell(); err != nil {
 				return fmt.Errorf("stage Cargo project shell: %w", err)
 			}
@@ -147,7 +154,7 @@ func runProject(j job.Job) error {
 		if f.Executable {
 			mode = 0700
 		}
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && !nativeNUL {
 			switch strings.ToLower(filepath.Ext(f.Name)) {
 			case ".bat", ".cmd":
 				body, err := winbatch.Rewrite(string(f.Data), os.Getenv("CHICKEN_NUL"), os.Getenv("CHICKEN_SDK"), spare)
@@ -218,10 +225,17 @@ func tool(name string, args ...string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		cmd := exec.Command(windowsTool(name), args...)
 		cmd.Stdin = os.Stdin
-		// Only the project's tools see the private command processor.
-		shell := filepath.Join(os.Getenv("CHICKEN_SDK"), "shell")
+		// Keep the system command processor and original scripts when
+		// Windows grants the device to this specific job's LPAC token.
 		tools := filepath.Join(os.Getenv("CHICKEN_SDK"), "tools")
-		cmd.Env = append(windowsEnv(), "ComSpec="+filepath.Join(shell, "cmd.exe"), "PATH="+shell+";"+os.Getenv("PATH")+";"+tools)
+		path := os.Getenv("PATH") + ";" + tools
+		cmd.Env = windowsEnv()
+		if os.Getenv("CHICKEN_WINDOWS_NUL") != "native" {
+			shell := filepath.Join(os.Getenv("CHICKEN_SDK"), "shell")
+			cmd.Env = append(cmd.Env, "ComSpec="+filepath.Join(shell, "cmd.exe"))
+			path = shell + ";" + path
+		}
+		cmd.Env = append(cmd.Env, "PATH="+path)
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		return cmd
 	}

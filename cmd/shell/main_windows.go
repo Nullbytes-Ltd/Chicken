@@ -115,6 +115,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	copies := batchCopies{root: filepath.Clean(os.Getenv("CHICKEN_SCRATCH")), pipe: os.Getenv("CHICKEN_NUL"),
+		sdk: os.Getenv("CHICKEN_SDK"), remaining: job.MaxProject, names: make(map[string]string)}
+	defer copies.close()
+	if strings.EqualFold(filepath.Base(self), "chicken-prepare-batch.exe") {
+		return copies.prepare(os.Args[1:])
+	}
 	if !strings.EqualFold(filepath.Base(self), "cmd.exe") {
 		return runTool(self)
 	}
@@ -123,9 +129,6 @@ func run() error {
 		return err
 	}
 	exe := filepath.Join(system, "cmd.exe")
-	copies := batchCopies{root: filepath.Clean(os.Getenv("CHICKEN_SCRATCH")), pipe: os.Getenv("CHICKEN_NUL"),
-		sdk: os.Getenv("CHICKEN_SDK"), remaining: job.MaxProject, names: make(map[string]string)}
-	defer copies.close()
 	raw, null, err := projectCommand(windows.UTF16PtrToString(windows.GetCommandLine()), copies.pipe)
 	if err != nil {
 		return err

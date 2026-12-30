@@ -76,6 +76,9 @@ func main() {
 // the parent PATH. Place the project shell only in the pinned Cargo
 // layout for host build scripts. os.Link never replaces an existing file.
 func buildScriptShell(scratch string, args []string) error {
+	if os.Getenv("CHICKEN_WINDOWS_NUL") == "native" {
+		return nil
+	}
 	path := buildScriptShellPath(scratch, args)
 	if path == "" {
 		return nil

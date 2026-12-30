@@ -181,6 +181,8 @@ func Serve(ctx context.Context, addr string, id Identity, offer job.Capabilities
 		}
 	}
 	offer.Operations = ops
+	// Keep initiator-only details out of the protocol and its offer digest.
+	offer.WindowsNUL = ""
 	if err := offer.CheckFor(policy.Mode, offer.Image, ""); err != nil {
 		return err
 	}

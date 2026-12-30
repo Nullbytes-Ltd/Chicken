@@ -37,6 +37,7 @@ const usage = `Chicken · distributed compilation for Linux, Windows and macOS
 TLS flags: -ca CA.pem -cert ID.pem -key ID.key
 Build and agent targets: -platform native|NAME (see make platforms)
 Project downloads: -offline (cache only) or -refresh (ignore cached copies)
+Use -require-native-nul for Windows projects that need the real device.
 Without files, build detects Cargo.toml or CMakeLists.txt in the current
 directory. Pass options before paths. Only the initiator links.
 `
@@ -84,6 +85,7 @@ func run(ctx context.Context, args []string) error {
 			flags.StringVar(&workers, "workers", "local", "comma-separated local or HTTPS lanes")
 			flags.StringVar(&opts.Target, "target", "", "Cargo binary or CMake target")
 			flags.BoolVar(&opts.Release, "release", false, "use the release profile")
+			flags.BoolVar(&opts.RequireNativeNUL, "require-native-nul", false, "require native NUL access in the initiating Windows LPAC job")
 			if sub != job.CMake {
 				flags.StringVar(&opts.Package, "package", "", "Cargo workspace package")
 				flags.StringVar(&opts.Features, "features", "", "comma-separated Cargo features")
@@ -225,6 +227,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if kind != "" {
+		if opts.RequireNativeNUL {
+			if err := offer.CheckNativeNUL(); err != nil {
+				return err
+			}
+		}
 		opts.Jobs = len(lanes)
 		j, err := build.Snapshot(kind, root, output, opts, id.CA, id.Cert, id.Key)
 		if err != nil {
@@ -245,7 +252,7 @@ func run(ctx context.Context, args []string) error {
 		defer report()
 		return build.Project(ctx, j, output, local, os.Stderr)
 	}
-	if offline || refresh || opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
+	if offline || refresh || opts.RequireNativeNUL || opts.Release || opts.Library || opts.Features != "" || opts.Package != "" || opts.Target != "" || len(opts.Defines) > 0 {
 		return errors.New("project options require a Cargo or CMake project")
 	}
 	return build.Build(ctx, flags.Args(), output, lanes, local, os.Stderr)

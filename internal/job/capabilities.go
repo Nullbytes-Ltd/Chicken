@@ -25,10 +25,20 @@ type Capabilities struct {
 	Deadline        bool     `json:"deadline"`
 	Operations      []string `json:"operations"`
 	MaxPreprocessed int      `json:"max_preprocessed_bytes,omitempty"`
+	WindowsNUL      string   `json:"windows_nul,omitempty"`
 }
 
 func (c Capabilities) Check(image, kind string) error {
 	return c.CheckFor("strict", image, kind)
+}
+
+// Only the initiator runs project tools. Remote compiler lanes do not
+// need this property and cannot satisfy it for the initiator.
+func (c Capabilities) CheckNativeNUL() error {
+	if c.Backend != "windows-lpac" || c.Mode != "strict" || c.WindowsNUL != "native" {
+		return errors.New("this project requires native Windows NUL access inside Strict LPAC. Check chicken capabilities on the initiating host")
+	}
+	return nil
 }
 
 // The caller supplies the local owner's decision. A peer can never select it.

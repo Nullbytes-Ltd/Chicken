@@ -22,4 +22,22 @@ if ((Get-FileHash -LiteralPath "$sdk\tools\programs\stream-fixture.exe\stream-fi
 ./scripts/windows-tool.ps1 -Name direct-fixture -Path $file -Sha256 $pin -DirectNul
 if ((Get-FileHash -LiteralPath "$sdk\tools\programs\direct-fixture.exe\original.bin").Hash -ne $pin -or
     (Get-FileHash -LiteralPath $file).Hash -ne $pin) {throw 'Original tool changed'}
+$runtime=Join-Path $env:APPDATA 'runtime-fixture.exe'
+& "$sdk\bin\clang.exe" -O2 -o $runtime test/windows-runtime-stream.c
+if ($LASTEXITCODE) {throw 'Cannot build runtime stream fixture'}
+$runtimePin=(Get-FileHash -LiteralPath $runtime).Hash
+./scripts/windows-tool.ps1 -Name runtime-native -Path $runtime -Sha256 $runtimePin -NativeNul
+./scripts/windows-tool.ps1 -Name runtime-private -Path $runtime -Sha256 $runtimePin -StreamEnvironment VENDOR_NULL_DEVICE
+foreach ($name in 'runtime-native','runtime-private') {
+    if ((Get-FileHash -LiteralPath "$sdk\tools\programs\$name.exe\$name.exe").Hash -ne $runtimePin) {throw 'Runtime tool changed'}
+}
+# The signed CMake from the pinned SDK keeps its embedded signature.
+$cmake="$sdk\bin\cmake.exe"
+$cmakePin=(Get-FileHash -LiteralPath $cmake).Hash
+./scripts/windows-tool.ps1 -Name signed-cmake -Path $cmake -Sha256 $cmakePin -NativeNul
+$copy="$sdk\tools\programs\signed-cmake.exe\signed-cmake.exe"
+if ((Get-FileHash -LiteralPath $copy).Hash -ne $cmakePin -or
+    (Get-AuthenticodeSignature -LiteralPath $copy).Status -ne 'Valid') {throw 'Signed tool failed verification'}
+./scripts/windows-tool.ps1 -Name signed-configured -Path $cmake -Sha256 $cmakePin -StreamEnvironment VENDOR_NULL_DEVICE
+if ((Get-FileHash -LiteralPath "$sdk\tools\programs\signed-configured.exe\signed-configured.exe").Hash -ne $cmakePin) {throw 'Configured signed tool changed'}
 $env:CHICKEN_TEST_STREAM_TOOL='1'

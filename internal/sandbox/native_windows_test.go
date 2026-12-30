@@ -42,8 +42,21 @@ func TestWindowsProjectCapabilities(t *testing.T) {
 	check("strict-v2 cmake", false, true)
 	check("strict-v2", false, false)
 	check("strict-v2 cargo", true, false)
-	check("strict-v2", false, false)
+	check("strict-v3 native cargo cmake", true, true)
+	if b.offer.CheckNativeNUL() != nil {
+		t.Fatal("did not expose verified device access")
+	}
+	check("strict-v3 private cargo cmake", true, true)
+	if b.offer.CheckNativeNUL() == nil {
+		t.Fatal("accepted private streams as device access")
+	}
+	if err := b.applyProbe("strict-v3 unknown cargo cmake"); err == nil {
+		t.Fatal("accepted invalid device mode")
+	}
 	check("strict-no-nul", false, false)
+	if b.offer.WindowsNUL != "" {
+		t.Fatal("stale device probe")
+	}
 	if err := b.applyProbe("strict-v2 cargo unexpected"); err == nil {
 		t.Fatal("accepted malformed probe")
 	}
@@ -60,7 +73,8 @@ func TestWindowsIsolation(t *testing.T) {
 	}
 	b := windowsBackend{root: dir, policy: pool.Default}
 	data, err := b.invoke(context.Background(), nil, 0, Services{})
-	if err != nil || string(data) != "strict-v2 cargo cmake" {
+	t.Logf("LPAC probe %q", data)
+	if err != nil || (string(data) != "strict-v3 native cargo cmake" && string(data) != "strict-v3 private cargo cmake") {
 		t.Fatalf("probe: %q, %v", data, err)
 	}
 	b.offer = strict("windows-lpac", "test", "job-commit")
@@ -194,6 +208,36 @@ execute_process(COMMAND direct-fixture
 if(NOT status STREQUAL "27" OR NOT out STREQUAL "direct")
   message(FATAL_ERROR "hard-coded NUL failed: ${status} ${out}")
 endif()
+execute_process(COMMAND runtime-private WORKING_DIRECTORY "$ENV{TEMP}"
+                OUTPUT_VARIABLE out OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT out STREQUAL "private")
+  message(FATAL_ERROR "runtime path setting failed: ${status} ${out}")
+endif()
+file(TO_NATIVE_PATH "$ENV{SystemRoot}/System32/cmd.exe" real_cmd)
+file(WRITE "$ENV{TEMP}/configured.cmd" "@echo off\r\necho quiet >\"%VENDOR_NULL_DEVICE%\" && echo private\r\n")
+execute_process(COMMAND signed-configured -E env "${real_cmd}" /d /c configured.cmd
+                WORKING_DIRECTORY "$ENV{TEMP}" OUTPUT_VARIABLE out
+                OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT out STREQUAL "private")
+  message(FATAL_ERROR "unmodified signed tool did not use private stream: ${status} ${out}")
+endif()
+file(WRITE "$ENV{TEMP}/signed.cmd" "@echo off\r\necho quiet >NUL && echo native\r\n")
+foreach(tool IN ITEMS runtime-native signed-cmake)
+  set(args)
+  if(tool STREQUAL "signed-cmake")
+    set(args -E env "${real_cmd}" /d /c signed.cmd)
+  endif()
+  execute_process(COMMAND ${tool} ${args} WORKING_DIRECTORY "$ENV{TEMP}"
+                  OUTPUT_VARIABLE out OUTPUT_STRIP_TRAILING_WHITESPACE
+                  ERROR_VARIABLE err RESULT_VARIABLE status)
+  if("$ENV{CHICKEN_WINDOWS_NUL}" STREQUAL "native")
+    if(NOT status STREQUAL "0" OR NOT out STREQUAL "native")
+      message(FATAL_ERROR "native ${tool}: ${status} ${out} ${err}")
+    endif()
+  elseif(status STREQUAL "0" OR NOT err MATCHES "requires native Windows NUL")
+    message(FATAL_ERROR "native-only tool was not rejected: ${tool} ${err}")
+  endif()
+endforeach()
 add_executable(test main.c)
 `)},
 		{Name: "main.c", Data: []byte("int main(void){return 0;}")},
@@ -232,6 +276,26 @@ execute_process(COMMAND "$ENV{ComSpec}" /d /c generated.bat
                 OUTPUT_VARIABLE captured OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
 if(NOT status STREQUAL "0" OR NOT captured STREQUAL "generated")
   message(FATAL_ERROR "generated batch failed, result ${status}")
+endif()
+file(WRITE "${CMAKE_BINARY_DIR}/raw.cmd" "@echo off\r\necho quiet <NUL >>NUL 2>&1 || exit /b 31\r\necho bypass\r\n")
+execute_process(COMMAND "$ENV{CHICKEN_PREPARE_BATCH}" "${CMAKE_BINARY_DIR}/raw.cmd"
+                OUTPUT_VARIABLE prepared OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+file(TO_NATIVE_PATH "$ENV{SystemRoot}/System32/cmd.exe" real_cmd)
+foreach(path IN ITEMS "${prepared}" "${CMAKE_BINARY_DIR}/raw.cmd")
+  if(NOT "$ENV{CHICKEN_WINDOWS_NUL}" STREQUAL "native" AND path STREQUAL "${CMAKE_BINARY_DIR}/raw.cmd")
+    continue()
+  endif()
+  file(TO_NATIVE_PATH "${path}" native_path)
+  execute_process(COMMAND "${real_cmd}" /d /c call "${native_path}"
+                  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" OUTPUT_VARIABLE captured
+                  OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+  if(NOT status STREQUAL "0" OR NOT captured STREQUAL "bypass")
+    message(FATAL_ERROR "direct System32 batch failed for ${native_path}, result ${status} ${captured}")
+  endif()
+endforeach()
+file(READ "${CMAKE_BINARY_DIR}/raw.cmd" original)
+if(NOT original MATCHES ">>NUL")
+  message(FATAL_ERROR "generator's file changed")
 endif()
 add_library(answer STATIC answer.c)
 add_executable(demo main.cpp)
@@ -416,8 +480,11 @@ fn main() {
     assert!(File::open(r"\\.\pipe\LOCAL\missing-NUL").is_err());
     assert!(File::create_new("NUL").is_err());
     let shell=std::env::var("COMSPEC").unwrap();
-    assert!(shell.to_ascii_lowercase().ends_with(r"\shell\cmd.exe"), "{shell}");
-    assert!(std::env::current_exe().unwrap().with_file_name("cmd.exe").is_file());
+    let native=std::env::var("CHICKEN_WINDOWS_NUL").unwrap()=="native";
+    let suffix=if native {r"\system32\cmd.exe"} else {r"\shell\cmd.exe"};
+    assert!(shell.to_ascii_lowercase().ends_with(suffix), "{shell}");
+    assert_eq!(std::env::current_exe().unwrap().with_file_name("cmd.exe").is_file(),!native);
+    if native {assert!(fs::read_to_string("check.cmd").unwrap().contains(">>\"NUL\""));}
     for program in [&shell[..],"cmd"] {
         let out=std::process::Command::new(program).args(["/d","/c","echo discarded >NUL 2>&1"]).output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),"{program} {out:?}");

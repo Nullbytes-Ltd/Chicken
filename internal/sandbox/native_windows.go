@@ -184,6 +184,18 @@ func (b *windowsBackend) probe(ctx context.Context) error {
 
 func (b *windowsBackend) applyProbe(probe string) error {
 	var cmake, cargo bool
+	var nul string
+	if strings.HasPrefix(probe, "strict-v3 ") {
+		var rest string
+		nul, rest, _ = strings.Cut(strings.TrimPrefix(probe, "strict-v3 "), " ")
+		if (nul != "native" && nul != "private") || strings.HasSuffix(probe, " ") {
+			return errors.New("invalid Windows NUL probe")
+		}
+		probe = "strict-v2"
+		if rest != "" {
+			probe += " " + rest
+		}
+	}
 	switch probe {
 	case "strict-v2 cargo cmake":
 		cargo, cmake = true, true
@@ -205,6 +217,7 @@ func (b *windowsBackend) applyProbe(probe string) error {
 		}
 		return true
 	}
+	b.offer.WindowsNUL = nul
 	b.offer.Operations = []string{job.C, job.CPP, job.PreC, job.PreCPP, job.Link}
 	cmake = cmake && has("cmake.exe", "ninja.exe")
 	rust := has("rustc.exe", "chicken-rust-link.exe")
@@ -230,6 +243,11 @@ func (b *windowsBackend) Execute(ctx context.Context, slot int, j job.Job, svc S
 	}
 	if err := b.offer.Check(b.offer.Image, j.Kind); err != nil {
 		return nil, err
+	}
+	if j.IsProject() && j.Project.RequireNativeNUL {
+		if err := b.offer.CheckNativeNUL(); err != nil {
+			return nil, err
+		}
 	}
 	data, err := workerInput(b.policy, j)
 	if err != nil {

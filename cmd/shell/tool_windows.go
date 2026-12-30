@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
@@ -46,6 +48,32 @@ func toolArgs(args, options []string, pipe string) ([]string, error) {
 	return out, nil
 }
 
+var streamVariable = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+func toolEnvironment(dir, pipe string) ([]string, error) {
+	mode, err := os.ReadFile(filepath.Join(dir, "stream.txt"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if string(mode) == "native" {
+		if os.Getenv("CHICKEN_WINDOWS_NUL") != "native" || !winbatch.NativeNUL() {
+			return nil, fmt.Errorf("%s requires native Windows NUL inside Strict LPAC. Check chicken capabilities on the initiator", filepath.Base(dir))
+		}
+		return nil, nil
+	}
+	key, ok := strings.CutPrefix(string(mode), "env=")
+	if !ok || !streamVariable.MatchString(key) || !winbatch.ValidPipe(pipe) {
+		return nil, errors.New("invalid project stream setting")
+	}
+	if _, present := os.LookupEnv(key); present {
+		return nil, nil
+	} // Preserve explicit configuration.
+	return append(os.Environ(), key+"="+pipe), nil
+}
+
 // The launcher and the corresponding program are paired in
 // the read-only SDK. No PATH lookup or second shell parses the arguments.
 func runTool(self string) error {
@@ -60,6 +88,10 @@ func runTool(self string) error {
 		return err
 	}
 	cmd := exec.Command(filepath.Join(dir, name), args...)
+	cmd.Env, err = toolEnvironment(dir, os.Getenv("CHICKEN_NUL"))
+	if err != nil {
+		return err
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

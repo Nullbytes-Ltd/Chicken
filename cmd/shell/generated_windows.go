@@ -174,12 +174,49 @@ func (c *batchCopies) stage(name, parent string, depth int) (string, error) {
 	return base, nil
 }
 
+func (c *batchCopies) validRoot() bool {
+	return runnerName.MatchString(filepath.Base(c.root)) && filepath.IsAbs(c.root) && len(filepath.VolumeName(c.root)) == 2
+}
+
+// A generator can pass this result to a tool that insists on calling the
+// system interpreter itself. Keep copies only in the disposable workspace.
+func (c *batchCopies) prepare(args []string) error {
+	if len(args) != 1 || !c.validRoot() {
+		return errors.New("expected one generated project batch file")
+	}
+	path, err := filepath.Abs(args[0])
+	if err != nil {
+		return err
+	}
+	ext := filepath.Ext(path)
+	if !strings.EqualFold(ext, ".bat") && !strings.EqualFold(ext, ".cmd") {
+		return errors.New("expected a .cmd or .bat script")
+	}
+	name, err := c.stage(path, "", 0)
+	if err != nil {
+		return err
+	}
+	if _, ok := c.names[strings.ToLower(path)]; !ok {
+		return errors.New("expected a literal script path in the project workspace")
+	}
+	if name != "" {
+		path = filepath.Join(filepath.Dir(path), name)
+	}
+	if f, err := os.Lstat(path); err != nil || !f.Mode().IsRegular() {
+		return errors.New("missing project script")
+	}
+	if _, err := fmt.Println(path); err != nil {
+		return err
+	}
+	c.files = nil // Job teardown owns the copies from this point.
+	return nil
+}
+
 // Read generated scripts at invocation time, including literal CALL chains.
 // A private sibling preserves %~dp0. Never replace a generator's file.
 func (c *batchCopies) command(raw string) (string, error) {
 	prefix := invocation.FindString(raw)
-	if prefix == "" || !runnerName.MatchString(filepath.Base(c.root)) ||
-		!filepath.IsAbs(c.root) || len(filepath.VolumeName(c.root)) != 2 {
+	if prefix == "" || !c.validRoot() {
 		return raw, nil
 	}
 	start, end := len(prefix), len(strings.TrimRight(raw, " \t"))

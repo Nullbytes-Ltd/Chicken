@@ -16,13 +16,14 @@ const (
 )
 
 type Options struct {
-	Target   string   `json:"target,omitempty"`
-	Package  string   `json:"package,omitempty"`
-	Features string   `json:"features,omitempty"`
-	Library  bool     `json:"library,omitempty"`
-	Release  bool     `json:"release,omitempty"`
-	Defines  []string `json:"defines,omitempty"`
-	Jobs     int      `json:"jobs"`
+	Target           string   `json:"target,omitempty"`
+	Package          string   `json:"package,omitempty"`
+	Features         string   `json:"features,omitempty"`
+	Library          bool     `json:"library,omitempty"`
+	Release          bool     `json:"release,omitempty"`
+	Defines          []string `json:"defines,omitempty"`
+	Jobs             int      `json:"jobs"`
+	RequireNativeNUL bool     `json:"require_native_nul,omitempty"`
 }
 
 func (j Job) IsProject() bool { return j.Kind == Cargo || j.Kind == CMake }

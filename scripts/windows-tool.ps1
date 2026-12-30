@@ -5,13 +5,26 @@ param(
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}\z')][string]$Sha256,
     [ValidateCount(1,32)][string[]]$StreamOption,
-    [switch]$DirectNul
+    [switch]$DirectNul,
+    [switch]$NativeNul,
+    [ValidatePattern('^[a-zA-Z_][a-zA-Z0-9_]{0,62}\z')][string]$StreamEnvironment
 )
 $ErrorActionPreference='Stop'
 $sdk=Join-Path $env:APPDATA 'chicken\toolchains\native'
 $launcher=Join-Path $sdk 'shell\cmd.exe'
 if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install the Windows SDK first' }
-if (!$DirectNul -and !$StreamOption) {throw 'Specify -StreamOption or opt in to -DirectNul'}
+if (!$DirectNul -and !$StreamOption -and !$NativeNul -and !$StreamEnvironment) {
+    throw 'Specify -NativeNul, -StreamEnvironment, -StreamOption or -DirectNul'
+}
+if ($NativeNul -and ($DirectNul -or $StreamEnvironment -or $StreamOption)) {
+    throw '-NativeNul runs the original program without stream substitutions'
+}
+if ($StreamEnvironment -and ($DirectNul -or $StreamEnvironment -match '^(CHICKEN_|CARGO_|RUST|COMSPEC$|SYSTEMROOT$|WINDIR$|PATH$|PATHEXT$|TMP$|TEMP$|HOME$|USERPROFILE$|APPDATA$|LOCALAPPDATA$)')) {
+    throw 'Use an application-specific stream variable on an unmodified tool'
+}
+if (($NativeNul -or $StreamEnvironment) -and !(Test-Path -LiteralPath "$sdk\shell\chicken-prepare-batch.exe" -PathType Leaf)) {
+    throw 'Upgrade the Windows SDK for native tool support'
+}
 if ($DirectNul -and !(Test-Path -LiteralPath "$sdk\shell\ck-stdio.dll" -PathType Leaf)) {throw 'Upgrade the Windows SDK for direct NUL support'}
 foreach ($option in $StreamOption) {
     if ($option -cnotmatch '^(-{1,2}|/)[A-Za-z0-9][A-Za-z0-9_-]{0,62}[=:]?\z') {
@@ -34,6 +47,10 @@ try {
     $source.Position=0
     # Inherit the SDK's read/execute ACL. Refuse existing installations.
     if ($DirectNul) {
+        # Also exclude catalog-signed files, which can lack an embedded certificate.
+        if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+            throw 'DirectNul only supports unsigned tools. Use -NativeNul or a documented stream setting.'
+        }
         go run ./windows/toolstdio $Name $Sha256 $file.FullName
         if ($LASTEXITCODE) {throw 'Cannot package this tool for direct NUL access'}
         [IO.File]::Copy("$sdk\shell\ck-stdio.dll",(Join-Path $dir 'ck-stdio.dll'),$false)
@@ -45,6 +62,10 @@ try {
     $dest=[IO.File]::Open((Join-Path $dir $target),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     try { $source.CopyTo($dest) } finally { $dest.Dispose() }
     [IO.File]::WriteAllLines((Join-Path $dir 'paths.txt'),[string[]]@($StreamOption),[Text.Encoding]::ASCII)
+    if ($NativeNul -or $StreamEnvironment) {
+        $mode=if ($NativeNul) {'native'} else {"env=$StreamEnvironment"}
+        [IO.File]::WriteAllText((Join-Path $dir 'stream.txt'),$mode,[Text.Encoding]::ASCII)
+    }
     [IO.File]::Copy($launcher,(Join-Path $tools $exe),$false)
 } finally {
     $source.Dispose()

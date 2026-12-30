@@ -2,10 +2,15 @@ package main
 
 import (
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 )
 
 func checkSandbox() error {
@@ -52,6 +57,15 @@ func checkSandbox() error {
 	}
 	probe := len(os.Args) == 2 && os.Args[1] == "--probe"
 	if probe || os.Getenv("CHICKEN_PIPE") != "" {
+		// Establish this under the actual project token before reading input.
+		// The signed system shell must work without the SDK command processor.
+		mode := "private"
+		if winbatch.NativeNUL() && systemRedirects() {
+			mode = "native"
+		}
+		if err := os.Setenv("CHICKEN_WINDOWS_NUL", mode); err != nil {
+			return err
+		}
 		if err := startNullPipe(); err != nil {
 			// A host without private streams can still compile single units.
 			if probe {
@@ -61,4 +75,15 @@ func checkSandbox() error {
 		}
 	}
 	return nil
+}
+
+func systemRedirects() bool {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return false
+	}
+	shell := exec.Command(filepath.Join(system, "cmd.exe"), "/d", "/c", "echo discard <NUL >NUL 2>&1 && echo ready")
+	shell.Stdin = strings.NewReader("")
+	out, err := shell.CombinedOutput()
+	return err == nil && strings.TrimSpace(string(out)) == "ready"
 }
