@@ -1,5 +1,4 @@
-// Private null streams for the Windows SDK. The server and its two
-// threads live in the calling LPAC process. All opens in that process
+// Private null streams for the Windows SDK. All opens in one process
 // share one bounded pipe. Nothing is opened or drained by the broker.
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -12,6 +11,34 @@
 static INIT_ONCE null_once = INIT_ONCE_STATIC_INIT;
 static HANDLE client;
 
+#ifdef CHICKEN_PROJECT_TOOL
+// Registered tools reuse one connection to the project worker. Do not
+// connect to an arbitrary environment path or fall back to a real device.
+static BOOL CALLBACK start_null(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    const WCHAR prefix[] = L"\\\\.\\pipe\\LOCAL\\ck-";
+    WCHAR name[ARRAYSIZE(prefix) + 32];
+    DWORD length = GetEnvironmentVariableW(L"CHICKEN_NUL", name, ARRAYSIZE(name));
+    DWORD container = 0, bytes;
+    BOOL member = FALSE;
+    if (length != ARRAYSIZE(name) - 1 ||
+        wcsncmp(name, prefix, ARRAYSIZE(prefix) - 1) ||
+        wcsspn(name + ARRAYSIZE(prefix) - 1, L"0123456789abcdef") != 32 ||
+        !GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer,
+                             &container, sizeof(container), &bytes) || !container ||
+        !IsProcessInJob(GetCurrentProcess(), NULL, &member) || !member) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                         OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+    return client != INVALID_HANDLE_VALUE;
+}
+#else
+// Cargo also runs during offline resolution. Its own pipe and two
+// threads live in the calling LPAC process.
 typedef struct {
     HANDLE pipe;
     OVERLAPPED io;
@@ -93,6 +120,8 @@ static BOOL CALLBACK start_null(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     return TRUE;
 }
 
+#endif
+
 static HANDLE open_null(DWORD access, LPSECURITY_ATTRIBUTES sa, DWORD mode, DWORD flags) {
     if (flags & FILE_FLAG_OVERLAPPED) {
         SetLastError(ERROR_NOT_SUPPORTED);
@@ -145,6 +174,7 @@ HANDLE WINAPI chicken_open_a(LPCSTR path, DWORD access, DWORD share,
     return CreateFileA(path, access, share, sa, mode, flags, tmpl);
 }
 
+#ifndef CHICKEN_PROJECT_TOOL
 // Some LPAC tokens cannot translate a file handle to a DOS volume path.
 // Use only the kernel-normalized name of this handle within this scratch
 // directory. Verify the drive by re-opening and comparing volume and file
@@ -204,3 +234,4 @@ fail:
     SetLastError(ERROR_ACCESS_DENIED);
     return 0;
 }
+#endif

@@ -188,6 +188,12 @@ execute_process(COMMAND stream-fixture -i NUL --output=NuL NUL "with spaces & mo
 if(NOT status STREQUAL "17" OR NOT out STREQUAL "unchanged")
   message(FATAL_ERROR "precompiled tool failed: ${status} ${out}")
 endif()
+execute_process(COMMAND direct-fixture
+  WORKING_DIRECTORY "$ENV{TEMP}" OUTPUT_VARIABLE out OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE status)
+if(NOT status STREQUAL "27" OR NOT out STREQUAL "direct")
+  message(FATAL_ERROR "hard-coded NUL failed: ${status} ${out}")
+endif()
 add_executable(test main.c)
 `)},
 		{Name: "main.c", Data: []byte("int main(void){return 0;}")},
@@ -415,6 +421,29 @@ fn main() {
     assert!(batch.stderr.is_empty(),"{batch:?}");
     assert!(fs::read("empty").unwrap().is_empty());
     assert!(fs::read("other").unwrap().is_empty());
+    // Neither file was in the original snapshot. The sibling copy must
+    // preserve %~dp0, arguments and the nested script's exit status.
+    let dir=std::env::temp_dir().join("generated scripts");
+    fs::create_dir(&dir).unwrap();
+    let script=dir.join("outer.cmd");
+    let child=dir.join("inner.bat");
+    let source="@echo off\r\necho ignore >NUL || exit /b 31\r\ncall \"%~dp0inner.bat\" %1\r\nexit /b %errorlevel%\r\n";
+    let inner="@echo off\r\ntype NUL >\"%~dp0empty.txt\" || exit /b 32\r\necho ignore 2>NUL >>nul <NUL\r\necho %1\r\nexit /b 29\r\n";
+    fs::write(&script,source).unwrap();
+    fs::write(&child,inner).unwrap();
+    for arg in ["first","second"] {
+        let out=std::process::Command::new(&shell).args(["/d","/c","call"]).arg(&script).arg(arg).output().unwrap();
+        assert_eq!(out.status.code(),Some(29),"{out:?}");
+        assert_eq!(out.stdout,format!("{arg}\r\n").as_bytes(),"{out:?}");
+        assert!(out.stderr.is_empty(),"{out:?}");
+        assert_eq!(fs::read_to_string(&script).unwrap(),source);
+        assert_eq!(fs::read_to_string(&child).unwrap(),inner);
+        assert!(fs::read(dir.join("empty.txt")).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(),3);
+    }
+    fs::write("generated.cmd","@echo off\r\necho discard >nul && echo generated\r\n").unwrap();
+    let gen=std::process::Command::new("cmd").args(["/d","/c","generated.cmd"]).output().unwrap();
+    assert!(gen.status.success() && gen.stdout==b"generated\r\n" && gen.stderr.is_empty(),"{gen:?}");
     let chain=std::process::Command::new(&shell).args(["/d","/c","echo discarded >NUL && echo visible"]).output().unwrap();
     assert!(chain.status.success() && chain.stdout==b"visible\r\n" && chain.stderr.is_empty(),"{chain:?}");
     let exit=std::process::Command::new(&shell).args(["/d","/c","exit /b 17 2>nul"]).status().unwrap();

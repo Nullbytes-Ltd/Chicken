@@ -46,7 +46,7 @@ func toolArgs(args, options []string, pipe string) ([]string, error) {
 	return out, nil
 }
 
-// The launcher and the corresponding unmodified program are paired in
+// The launcher and the corresponding program are paired in
 // the read-only SDK. No PATH lookup or second shell parses the arguments.
 func runTool(self string) error {
 	name := filepath.Base(self)

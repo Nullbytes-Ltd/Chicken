@@ -4,12 +4,15 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_+-]{0,62}\z')][string]$Name,
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}\z')][string]$Sha256,
-    [Parameter(Mandatory)][ValidateCount(1,32)][string[]]$StreamOption
+    [ValidateCount(1,32)][string[]]$StreamOption,
+    [switch]$DirectNul
 )
 $ErrorActionPreference='Stop'
 $sdk=Join-Path $env:APPDATA 'chicken\toolchains\native'
 $launcher=Join-Path $sdk 'shell\cmd.exe'
 if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install the Windows SDK first' }
+if (!$DirectNul -and !$StreamOption) {throw 'Specify -StreamOption or opt in to -DirectNul'}
+if ($DirectNul -and !(Test-Path -LiteralPath "$sdk\shell\ck-stdio.dll" -PathType Leaf)) {throw 'Upgrade the Windows SDK for direct NUL support'}
 foreach ($option in $StreamOption) {
     if ($option -cnotmatch '^(-{1,2}|/)[A-Za-z0-9][A-Za-z0-9_-]{0,62}[=:]?\z') {
         throw "Expected a path option such as -o, --output= or /log: (got $option)"
@@ -30,9 +33,15 @@ try {
     $source.Position=0
     # Inherit the SDK's read/execute ACL. Refuse existing installations.
     New-Item -ItemType Directory -Path $dir | Out-Null
-    $dest=[IO.File]::Open((Join-Path $dir $exe),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    $target=if ($DirectNul) {'original.bin'} else {$exe}
+    $dest=[IO.File]::Open((Join-Path $dir $target),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     try { $source.CopyTo($dest) } finally { $dest.Dispose() }
-    [IO.File]::WriteAllLines((Join-Path $dir 'paths.txt'),$StreamOption,[Text.Encoding]::ASCII)
+    if ($DirectNul) {
+        go run ./windows/toolstdio $Name $Sha256
+        if ($LASTEXITCODE) {throw 'Cannot package this tool for direct NUL access'}
+        [IO.File]::Copy("$sdk\shell\ck-stdio.dll",(Join-Path $dir 'ck-stdio.dll'),$false)
+    }
+    [IO.File]::WriteAllLines((Join-Path $dir 'paths.txt'),[string[]]@($StreamOption),[Text.Encoding]::ASCII)
     [IO.File]::Copy($launcher,(Join-Path $tools $exe),$false)
 } finally {
     $source.Dispose()

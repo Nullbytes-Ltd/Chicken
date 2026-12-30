@@ -14,8 +14,10 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 	"golang.org/x/sys/windows"
+
+	"github.com/Nullbytes-Ltd/Chicken/internal/job"
+	"github.com/Nullbytes-Ltd/Chicken/internal/winbatch"
 )
 
 type streams struct{ stdin, stdout, stderr bool }
@@ -121,7 +123,14 @@ func run() error {
 		return err
 	}
 	exe := filepath.Join(system, "cmd.exe")
-	raw, null, err := projectCommand(windows.UTF16PtrToString(windows.GetCommandLine()), os.Getenv("CHICKEN_NUL"))
+	copies := batchCopies{root: filepath.Clean(os.Getenv("CHICKEN_SCRATCH")), pipe: os.Getenv("CHICKEN_NUL"),
+		sdk: os.Getenv("CHICKEN_SDK"), remaining: job.MaxProject, names: make(map[string]string)}
+	defer copies.close()
+	raw, null, err := projectCommand(windows.UTF16PtrToString(windows.GetCommandLine()), copies.pipe)
+	if err != nil {
+		return err
+	}
+	raw, err = copies.command(raw)
 	if err != nil {
 		return err
 	}

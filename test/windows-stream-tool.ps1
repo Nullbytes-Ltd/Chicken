@@ -19,4 +19,7 @@ try {
 if ((Get-FileHash -LiteralPath "$sdk\tools\programs\stream-fixture.exe\stream-fixture.exe").Hash -ne $pin) {
     throw 'The packaged tool changed'
 }
+./scripts/windows-tool.ps1 -Name direct-fixture -Path $file -Sha256 $pin -DirectNul
+if ((Get-FileHash -LiteralPath "$sdk\tools\programs\direct-fixture.exe\original.bin").Hash -ne $pin -or
+    (Get-FileHash -LiteralPath $file).Hash -ne $pin) {throw 'Original tool changed'}
 $env:CHICKEN_TEST_STREAM_TOOL='1'

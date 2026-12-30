@@ -94,6 +94,20 @@ foreach ($aliasName in 'chicken-rust-link','chicken-clang','chicken-clang++') {
 # Only project jobs select this directory in their private PATH and ComSpec.
 go build -trimpath -buildvcs=false -o "$sdk\shell\cmd.exe" ./cmd/shell
 if ($LASTEXITCODE) {throw 'Build failed for project shell'}
+# Build the fixed file I/O provider from trusted SDK inputs only. No
+# project or registered executable can supply linker options or exports.
+$symbols=& "$bin\llvm-nm.exe" --defined-only -j "$sdk\x86_64-w64-mingw32\lib\libkernel32.a"
+if ($LASTEXITCODE) {throw 'Cannot read the pinned Win32 import library'}
+$exports=@($symbols | ForEach-Object {
+  if ($_ -cmatch '^__imp_([a-zA-Z0-9_]+)$') { $Matches[1] }
+})
+if ($exports -cnotcontains 'CreateFileA' -or $exports -cnotcontains 'CreateFileW') {throw 'Unexpected Win32 imports'}
+$def=@('LIBRARY ck-stdio.dll','EXPORTS','CreateFileA=chicken_open_a','CreateFileW=chicken_open')
+$def+=@($exports | Where-Object { $_ -cnotin @('CreateFileA','CreateFileW') } | ForEach-Object { "$_=KERNEL32.$_" })
+[IO.File]::WriteAllLines("$sdk\shell\stdio-exports.txt",[string[]]$exports,[Text.Encoding]::ASCII)
+[IO.File]::WriteAllLines("$buildDir\tool.def",[string[]]$def,[Text.Encoding]::ASCII)
+& "$bin\clang.exe" -O2 -shared -DCHICKEN_PROJECT_TOOL '-Wl,--no-insert-timestamp' -o "$sdk\shell\ck-stdio.dll" windows/stdio.c "$buildDir\tool.def" -ladvapi32
+if ($LASTEXITCODE) {throw 'Cannot build native project tool stdio'}
 # TYPE and COPY require a regular, read-only empty input.
 [IO.File]::WriteAllBytes("$sdk\shell\empty",[byte[]]@())
 Copy-Item -LiteralPath sandbox\provider.cmake -Destination $sdk
